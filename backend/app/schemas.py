@@ -199,3 +199,10 @@ class StorageModeIn(BaseModel):
     target_days: float = Field(gt=0.1, le=365.0)
     activate: bool = True
     band_c: float = Field(default=2.0, ge=0.5, le=10.0)
+
+
+class SessionStartIn(BaseModel):
+    crop_code: str = Field(min_length=1, max_length=16)
+    target_days: float = Field(gt=0.1, le=365.0)
+    require_calibration: bool = True
+    band_c: float = Field(default=3.0, ge=0.5, le=10.0)

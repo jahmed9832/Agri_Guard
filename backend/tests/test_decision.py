@@ -112,7 +112,7 @@ def test_calibrated_temp_baseline_and_shelf_msg():
     ok_dec = compute_baseline_decision(make_telemetry("MILK", 27.5, 65.0, 0.98, temp_base=26.0, temp_band=3.0), ts)
     assert ok_dec.level == 0
     assert ok_dec.msg == "ALL GOOD"
-    assert ok_dec.msg2.startswith("Good ~")
+    assert ok_dec.msg2.startswith("Max ~")
 
     # Rising +4.0C above calibrated 26.0C -> TOO HOT
     hot_dec = compute_baseline_decision(make_telemetry("MILK", 30.0, 65.0, 0.98, temp_base=26.0, temp_band=3.0), ts)

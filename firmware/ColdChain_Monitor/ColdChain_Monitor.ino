@@ -191,6 +191,7 @@ struct SmartButton {
 struct CloudDecision {
   bool       valid = false;
   uint8_t    level = 0;
+  uint8_t    riskPct = 0;
   uint32_t   cfgVersion = 0;
   unsigned long receivedMs = 0;
   char       msg[16]  = "";
@@ -221,6 +222,7 @@ float    rsCleanAir        = 125.47f;
 float    tempBase          = NAN;     // calibrated normal temperature (NAN = use crop tempMax/tempMin)
 float    tempBandC         = 3.0f;    // allowed +/- deg C around tempBase when calibrated
 bool     storageModeActive = false;
+bool     sessionCalibrated = false;
 uint16_t targetStorageDays = 0;
 uint8_t  currentProfileIdx = 0;
 float    consumedFrac      = 0.0f;
@@ -405,6 +407,7 @@ void saveSettings() {
   prefs.putFloat("tBase", tempBase);
   prefs.putFloat("tBand", tempBandC);
   prefs.putBool("stMode", storageModeActive);
+  prefs.putBool("sesCal", sessionCalibrated);
   prefs.putUShort("stDays", targetStorageDays);
   prefs.putUInt("cfgVer", cfgVersion);
   prefs.putString("devName", cfg.deviceName);
@@ -431,6 +434,7 @@ void loadAll() {
   tempBase          = prefs.getFloat("tBase", NAN);
   tempBandC         = prefs.getFloat("tBand", 3.0f);
   storageModeActive = prefs.getBool("stMode", false);
+  sessionCalibrated = prefs.getBool("sesCal", !isnan(tempBase));
   targetStorageDays = prefs.getUShort("stDays", 0);
   cfgVersion        = prefs.getUInt("cfgVer", 1);
   currentProfileIdx = prefs.getUChar("profile", 0);
@@ -709,6 +713,22 @@ void updateAlertState() {
   }
 }
 
+uint8_t computeLocalRiskPct() {
+  if (hasFreshCloudDecision()) return cloudDec.riskPct;
+  const Profile& p = profiles[currentProfileIdx];
+  float r = consumedFrac * 40.0f + gasSpoilFrac() * 55.0f;
+  if (validDht()) {
+    float effMax = !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
+    float effMin = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;
+    if (lastTemp > effMax) r += fminf(45.0f, (lastTemp - effMax) * 10.0f);
+    if (lastTemp < effMin) r += fminf(40.0f, (effMin - lastTemp) * 10.0f);
+    if (lastHum >= p.humMax) r += 20.0f;
+  }
+  if (currentAlert == ALERT_CRIT && r < 75.0f) r = 80.0f;
+  if (currentAlert == ALERT_WARN && r < 35.0f) r = 45.0f;
+  return (uint8_t)constrain((int)roundf(r), 2, 100);
+}
+
 void getLocalMessages(char* msg, size_t n1, char* msg2, size_t n2) {
   uint16_t r = currentReasons;
   if (r & R_GAS_CRIT)       { strlcpy(msg, "SPOILING!", n1);      strlcpy(msg2, "Check cargo now", n2); }
@@ -724,7 +744,8 @@ void getLocalMessages(char* msg, size_t n1, char* msg2, size_t n2) {
     char dur[14];
     fmtDuration(remainingH, dur, sizeof(dur));
     strlcpy(msg, "ALL GOOD", n1);
-    snprintf(msg2, n2, "Good ~%s", dur);
+    if (!sessionCalibrated) strlcpy(msg2, "Hold BTN2: Calib", n2);
+    else snprintf(msg2, n2, "Max ~%s", dur);
   }
 }
 
@@ -812,11 +833,14 @@ void drawWifiIcon(int x) {
 
 void drawHeader() {
   const Profile& p = profiles[currentProfileIdx];
+  char hdr[16];
+  if (targetStorageDays > 0) snprintf(hdr, sizeof(hdr), "%s %ud", p.code, (unsigned)targetStorageDays);
+  else strlcpy(hdr, p.code, sizeof(hdr));
   u8g2.setDrawColor(1);
   u8g2.drawBox(0, 0, 128, 11);
   u8g2.setDrawColor(0);
   u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(2, 9, p.code);
+  u8g2.drawStr(2, 9, hdr);
   drawWifiIcon(76);
   if (wsCloudConnected || backendState == 1) u8g2.drawDisc(94, 5, 2);
   else u8g2.drawCircle(94, 5, 2);
@@ -836,25 +860,27 @@ void drawPageHome() {
   const Profile& p = profiles[currentProfileIdx];
   drawHeader();
 
-  // State word
-  const char* stateWord = "FRESH";
-  if (currentAlert == ALERT_CRIT) stateWord = "CRITICAL";
-  else if (currentAlert == ALERT_WARN) stateWord = "ALERT";
-  else if (gasConfidence < 0.80f) stateWord = "STABILIZING";
+  // State word + Risk Score
+  uint8_t riskPct = computeLocalRiskPct();
+  char stateBuf[18];
+  if (currentAlert == ALERT_CRIT) snprintf(stateBuf, sizeof(stateBuf), "CRIT R:%u%%", (unsigned)riskPct);
+  else if (currentAlert == ALERT_WARN) snprintf(stateBuf, sizeof(stateBuf), "WARN R:%u%%", (unsigned)riskPct);
+  else if (gasConfidence < 0.80f) snprintf(stateBuf, sizeof(stateBuf), "STAB R:%u%%", (unsigned)riskPct);
+  else snprintf(stateBuf, sizeof(stateBuf), "SAFE R:%u%%", (unsigned)riskPct);
 
   u8g2.setFont(u8g2_font_6x10_tf);
   if (currentAlert == ALERT_CRIT && ((millis() / 250) % 2 == 0)) {
-    u8g2.drawBox(2, 13, 62, 11);
+    u8g2.drawBox(2, 13, 68, 11);
     u8g2.setDrawColor(0);
-    u8g2.drawStr(4, 22, stateWord);
+    u8g2.drawStr(4, 22, stateBuf);
     u8g2.setDrawColor(1);
   } else if (currentAlert == ALERT_WARN) {
-    u8g2.drawBox(2, 13, 44, 11);
+    u8g2.drawBox(2, 13, 68, 11);
     u8g2.setDrawColor(0);
-    u8g2.drawStr(4, 22, stateWord);
+    u8g2.drawStr(4, 22, stateBuf);
     u8g2.setDrawColor(1);
   } else {
-    u8g2.drawStr(2, 22, stateWord);
+    u8g2.drawStr(2, 22, stateBuf);
   }
 
   // Big remaining time
@@ -1040,6 +1066,8 @@ void setProfile(uint8_t idx, CmdSrc src) {
   if (idx == currentProfileIdx) return;
   currentProfileIdx = idx;
   cfgVersion++;
+  sessionCalibrated = false;
+  tempBase = NAN;
   resetBatch();
   localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
   cloudDec.valid = false;
@@ -1074,8 +1102,7 @@ void calibrationTick() {
   }
   rsCleanAir = base;
   if (validDht()) tempBase = lastTemp;
-  storageModeActive = false;
-  targetStorageDays = 0;
+  sessionCalibrated = true;
   bufferFilled = false; bufferIndex = 0;
   lastRatio = 1.0f; rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
   localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
@@ -1158,6 +1185,32 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     int pg = o["value"] | 0;
     if (pg < 0 || pg >= TOTAL_PAGES) { err = "page out of range"; return false; }
     uiPage = (uint8_t)pg;
+    return true;
+  }
+  if (!strcmp(cmd, "start_session")) {
+    int idx = o["idx"] | (int)currentProfileIdx;
+    if (idx >= 0 && idx < MAX_PROFILES) currentProfileIdx = (uint8_t)idx;
+    targetStorageDays = o["target_days"] | 0;
+    storageModeActive = (targetStorageDays > 0);
+    bool reqCalib = o["require_calibration"] | true;
+    if (reqCalib) {
+      tempBase = NAN;
+      sessionCalibrated = false;
+    } else if (!o["target_temp"].isNull()) {
+      tempBase = o["target_temp"].as<float>();
+      tempBandC = o["band_c"] | 2.5f;
+      sessionCalibrated = true;
+    }
+    cfgVersion++;
+    resetBatch();
+    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
+    cloudDec.valid = false;
+    saveSettings();
+    char sub[24];
+    if (reqCalib) strlcpy(sub, "Hold BTN2 to Calib", sizeof(sub));
+    else snprintf(sub, sizeof(sub), "%s %ud", profiles[currentProfileIdx].code, (unsigned)targetStorageDays);
+    showToast("SESSION STARTED", sub);
+    eventTag = "session_start";
     return true;
   }
   if (!strcmp(cmd, "set_storage_mode")) {
@@ -1489,6 +1542,7 @@ void handleCloudMessage(const String& msg) {
   if (!strcmp(t, "decision")) {
     cloudDec.valid = true;
     cloudDec.level = d["level"] | 0;
+    cloudDec.riskPct = (uint8_t)constrain((int)roundf((d["risk"] | 0.0f) * 100.0f), 0, 100);
     cloudDec.cfgVersion = d["cfg_version"] | cfgVersion;
     cloudDec.receivedMs = millis();
     strlcpy(cloudDec.msg, d["msg"] | "ALERT", sizeof(cloudDec.msg));

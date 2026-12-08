@@ -159,9 +159,13 @@ def compute_baseline_decision(
     msg, msg2, adv_en, adv_bn = ADVICE_MAP[top_code]
     if top_code == "ALL_GOOD":
         dur_txt = _fmt_duration(remaining_h)
-        msg2 = f"Good ~{dur_txt}"[:18]
-        adv_en = f"At {temp:.1f}C, {p.name} will stay fresh for ~{dur_txt}."
-        adv_bn = f"বর্তমান {temp:.1f}°C তাপমাত্রায় {p.name} প্রায় {dur_txt} ভালো থাকবে।"
+        msg2 = f"Max ~{dur_txt}"[:18]
+        if s.target_days > 0 and remaining_h < s.target_days * 24.0:
+            adv_en = f"At {temp:.1f}C, {p.name} lasts max ~{dur_txt} (less than {s.target_days}d target). Cool further."
+            adv_bn = f"বর্তমান {temp:.1f}°C তাপমাত্রায় {p.name} সর্বোচ্চ প্রায় {dur_txt} ভালো থাকবে ({s.target_days} দিনের চেয়ে কম)।"
+        else:
+            adv_en = f"At {temp:.1f}C, {p.name} will stay fresh for max ~{dur_txt}."
+            adv_bn = f"বর্তমান {temp:.1f}°C তাপমাত্রায় {p.name} সর্বোচ্চ প্রায় {dur_txt} ভালো থাকবে।"
     conf = round(0.5 * s.gas_confidence + 0.5 * (1.0 if s.temp_c is not None else 0.4), 2)
 
     return DecisionOut(

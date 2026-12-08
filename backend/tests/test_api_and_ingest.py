@@ -89,6 +89,15 @@ def test_health_and_auth_and_ingest_lifecycle():
         assert sm.status_code == 200
         assert sm.json()["ok"] is True
 
+        ses = client.post(
+            "/api/v1/devices/CC-TEST99/session",
+            json={"crop_code": "FRUIT", "target_days": 5, "require_calibration": True},
+            headers=headers,
+        )
+        assert ses.status_code == 200
+        assert ses.json()["ok"] is True
+        assert "BTN2" in ses.json()["prompt"]
+
 
 def test_websocket_device_and_app_flow():
     reset_alert_trackers()
