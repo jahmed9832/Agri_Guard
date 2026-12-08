@@ -64,6 +64,17 @@ ADVICE_MAP = {
 }
 
 
+def _fmt_duration(hours: float) -> str:
+    if hours >= 990.0:
+        return ">40d"
+    mins = int(round(hours * 60.0))
+    if mins < 60:
+        return f"{mins}m"
+    if mins < 48 * 60:
+        return f"{mins // 60}h {mins % 60:02d}m"
+    return f"{mins // 1440}d {(mins % 1440) // 60}h"
+
+
 def compute_baseline_decision(
     telemetry: TelemetryIn,
     ts_unix: int,
@@ -104,11 +115,13 @@ def compute_baseline_decision(
     if s.temp_c is None or s.hum_pct is None:
         reasons.append(ReasonOut(code="DHT_ERROR", weight=0.60, detail="DHT sensor reading unavailable"))
     else:
-        if s.temp_c > p.temp_max:
-            over = s.temp_c - p.temp_max
-            reasons.append(ReasonOut(code="TEMP_HIGH", weight=min(0.9, 0.5 + over * 0.08), detail=f"{s.temp_c:.1f}C > {p.temp_max:.1f}C max"))
-        elif s.temp_c < p.temp_min:
-            reasons.append(ReasonOut(code="TEMP_LOW", weight=0.55, detail=f"{s.temp_c:.1f}C < {p.temp_min:.1f}C min"))
+        eff_max = (s.temp_base + s.temp_band) if s.temp_base is not None else p.temp_max
+        eff_min = (s.temp_base - s.temp_band) if s.temp_base is not None else p.temp_min
+        if s.temp_c > eff_max:
+            over = s.temp_c - eff_max
+            reasons.append(ReasonOut(code="TEMP_HIGH", weight=min(0.9, 0.5 + over * 0.08), detail=f"{s.temp_c:.1f}C > {eff_max:.1f}C limit"))
+        elif s.temp_c < eff_min:
+            reasons.append(ReasonOut(code="TEMP_LOW", weight=0.55, detail=f"{s.temp_c:.1f}C < {eff_min:.1f}C limit"))
 
         if s.hum_pct >= p.hum_max:
             reasons.append(ReasonOut(code="HUMIDITY_HIGH", weight=0.50, detail=f"{s.hum_pct:.0f}% >= {p.hum_max:.0f}% max"))
@@ -144,6 +157,11 @@ def compute_baseline_decision(
             break
 
     msg, msg2, adv_en, adv_bn = ADVICE_MAP[top_code]
+    if top_code == "ALL_GOOD":
+        dur_txt = _fmt_duration(remaining_h)
+        msg2 = f"Good ~{dur_txt}"[:18]
+        adv_en = f"At {temp:.1f}C, {p.name} will stay fresh for ~{dur_txt}."
+        adv_bn = f"বর্তমান {temp:.1f}°C তাপমাত্রায় {p.name} প্রায় {dur_txt} ভালো থাকবে।"
     conf = round(0.5 * s.gas_confidence + 0.5 * (1.0 if s.temp_c is not None else 0.4), 2)
 
     return DecisionOut(

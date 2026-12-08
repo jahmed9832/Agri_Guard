@@ -75,6 +75,20 @@ def test_health_and_auth_and_ingest_lifecycle():
         assert csv_res.status_code == 200
         assert "MILK" in csv_res.text
 
+        # Target storage recommendation & mode activation
+        rec = client.get("/api/v1/profiles/VEG/target-storage?days=4", headers=headers)
+        assert rec.status_code == 200
+        assert rec.json()["feasible"] is True
+        assert rec.json()["recommended_temp_c"] < 25.0
+
+        sm = client.post(
+            "/api/v1/devices/CC-TEST99/storage-mode",
+            json={"crop_code": "VEG", "target_days": 4, "activate": True},
+            headers=headers,
+        )
+        assert sm.status_code == 200
+        assert sm.json()["ok"] is True
+
 
 def test_websocket_device_and_app_flow():
     reset_alert_trackers()

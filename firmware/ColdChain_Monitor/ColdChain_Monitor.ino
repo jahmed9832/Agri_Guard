@@ -19,9 +19,9 @@
                           directly to GPIO 34!)
      - DHT11 Data       : GPIO 4
      - OLED I2C         : SDA = GPIO 21, SCL = GPIO 22
-     - SW1 (Nav/Calib)  : GPIO 25 (short=page/dismiss, long=calibrate)
-     - SW2 (Mute/Crop)  : GPIO 26 (short=mute, long=next crop)
-     - SW3 (Sleep/Reset): GPIO 27 (short=screen sleep, long=reset peaks)
+     - BTN1 (GPIO 25)   : Short = Page / Dismiss Alert | Long = Select Next Crop
+     - BTN2 (GPIO 26)   : Short = Mute / Unmute Buzzer | Long = Calibrate (Temp + Gas)
+     - BTN3 (GPIO 27)   : Short = Display ON / OFF     | Long = Reset Peaks
      - LEDs (optional)  : RED = GPIO 18, YELLOW = GPIO 17, GREEN = GPIO 19
      - Active Buzzer    : GPIO 23
 
@@ -218,6 +218,10 @@ const char* bootReasonStr = "POWERON";
 
 // persistent
 float    rsCleanAir        = 125.47f;
+float    tempBase          = NAN;     // calibrated normal temperature (NAN = use crop tempMax/tempMin)
+float    tempBandC         = 3.0f;    // allowed +/- deg C around tempBase when calibrated
+bool     storageModeActive = false;
+uint16_t targetStorageDays = 0;
 uint8_t  currentProfileIdx = 0;
 float    consumedFrac      = 0.0f;
 float    batchSec          = 0.0f;
@@ -398,6 +402,10 @@ void saveBatch() {
 void saveSettings() {
   prefs.begin("agriguard", false);
   prefs.putFloat("rsBase", rsCleanAir);
+  prefs.putFloat("tBase", tempBase);
+  prefs.putFloat("tBand", tempBandC);
+  prefs.putBool("stMode", storageModeActive);
+  prefs.putUShort("stDays", targetStorageDays);
   prefs.putUInt("cfgVer", cfgVersion);
   prefs.putString("devName", cfg.deviceName);
   prefs.putString("ssid", cfg.wifiSsid);
@@ -420,6 +428,10 @@ void loadAll() {
   memcpy(profiles, DEFAULT_PROFILES, sizeof(profiles));
   prefs.begin("agriguard", false);
   rsCleanAir        = prefs.getFloat("rsBase", 125.47f);
+  tempBase          = prefs.getFloat("tBase", NAN);
+  tempBandC         = prefs.getFloat("tBand", 3.0f);
+  storageModeActive = prefs.getBool("stMode", false);
+  targetStorageDays = prefs.getUShort("stDays", 0);
   cfgVersion        = prefs.getUInt("cfgVer", 1);
   currentProfileIdx = prefs.getUChar("profile", 0);
   if (currentProfileIdx >= MAX_PROFILES) currentProfileIdx = 0;
@@ -621,8 +633,10 @@ uint16_t computeReasons() {
   }
 
   if (validDht()) {
-    if (lastTemp > p.tempMax) r |= R_TEMP_HI;
-    if (lastTemp < p.tempMin) r |= R_TEMP_LO;
+    float effMax = !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
+    float effMin = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;
+    if (lastTemp > effMax) r |= R_TEMP_HI;
+    if (lastTemp < effMin) r |= R_TEMP_LO;
     if (lastHum >= p.humMax)  r |= R_HUM_HI;
   } else if ((millis() - bootMs) > DHT_STALE_MS) {
     r |= R_SENSOR;
@@ -706,7 +720,12 @@ void getLocalMessages(char* msg, size_t n1, char* msg2, size_t n2) {
   else if (r & R_HUM_HI)    { strlcpy(msg, "TOO HUMID", n1);      strlcpy(msg2, "Add ventilation", n2); }
   else if (r & R_SHELF_WARN){ strlcpy(msg, "LIFE LOW", n1);       strlcpy(msg2, "Plan to sell soon", n2); }
   else if (r & R_SENSOR)    { strlcpy(msg, "SENSOR ERROR", n1);   strlcpy(msg2, "Check wiring", n2); }
-  else                      { strlcpy(msg, "ALL GOOD", n1);       strlcpy(msg2, "Cargo is fresh", n2); }
+  else {
+    char dur[14];
+    fmtDuration(remainingH, dur, sizeof(dur));
+    strlcpy(msg, "ALL GOOD", n1);
+    snprintf(msg2, n2, "Good ~%s", dur);
+  }
 }
 
 void getActiveMessages(char* msg, size_t n1, char* msg2, size_t n2) {
@@ -847,7 +866,9 @@ void drawPageHome() {
 
   // Row of 3 mini metrics (inverted only if out of range)
   bool ok = validDht();
-  bool tBad = ok && (lastTemp > p.tempMax || lastTemp < p.tempMin);
+  float effMax = !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
+  float effMin = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;
+  bool tBad = ok && (lastTemp > effMax || lastTemp < effMin);
   bool hBad = ok && (lastHum >= p.humMax);
   bool gBad = !isProvisional() && (lastRatio < p.ratioWarn);
 
@@ -1052,13 +1073,17 @@ void calibrationTick() {
     return;
   }
   rsCleanAir = base;
+  if (validDht()) tempBase = lastTemp;
+  storageModeActive = false;
+  targetStorageDays = 0;
   bufferFilled = false; bufferIndex = 0;
   lastRatio = 1.0f; rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
   localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
   resetSessionPeaks();
   saveSettings();
   char msg[24];
-  snprintf(msg, sizeof(msg), "Base: %.2f kOhm", rsCleanAir);
+  if (!isnan(tempBase)) snprintf(msg, sizeof(msg), "T:%.1fC R:%.1fk", tempBase, rsCleanAir);
+  else snprintf(msg, sizeof(msg), "Base: %.2f kOhm", rsCleanAir);
   showToast("CALIBRATION SAVED", msg);
   eventTag = "calibrated";
   pushNow = true;
@@ -1133,6 +1158,34 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     int pg = o["value"] | 0;
     if (pg < 0 || pg >= TOTAL_PAGES) { err = "page out of range"; return false; }
     uiPage = (uint8_t)pg;
+    return true;
+  }
+  if (!strcmp(cmd, "set_storage_mode")) {
+    bool en = o["enable"] | true;
+    storageModeActive = en;
+    targetStorageDays = o["target_days"] | 0;
+    if (en && !o["target_temp"].isNull()) {
+      tempBase = o["target_temp"].as<float>();
+      tempBandC = o["band_c"] | 2.0f;
+    } else if (!en) {
+      tempBase = NAN;
+    }
+    cfgVersion++;
+    saveSettings();
+    char sub[24];
+    if (en && !isnan(tempBase)) snprintf(sub, sizeof(sub), "%ud @ %.1fC", (unsigned)targetStorageDays, tempBase);
+    else strlcpy(sub, "Normal crop limits", sizeof(sub));
+    showToast(en ? "STORAGE MODE ON" : "STORAGE MODE OFF", sub);
+    eventTag = "storage_mode";
+    return true;
+  }
+  if (!strcmp(cmd, "clear_temp_base")) {
+    tempBase = NAN;
+    storageModeActive = false;
+    targetStorageDays = 0;
+    cfgVersion++;
+    saveSettings();
+    showToast("TEMP BASE CLEARED", "Using crop limits");
     return true;
   }
   if (!strcmp(cmd, "test_alarm")) { testActive = true; testUntil = millis() + 3000; return true; }
@@ -1295,6 +1348,10 @@ void refreshStatusJson() {
   } else {
     s["temp_c"] = nullptr; s["hum_pct"] = nullptr; s["dew_c"] = nullptr;
   }
+  s["temp_base"] = isnan(tempBase) ? nullptr : rnd(tempBase, 1);
+  s["temp_band"] = rnd(tempBandC, 1);
+  s["storage_mode"] = storageModeActive;
+  s["target_days"] = targetStorageDays;
   s["vout"] = rnd(lastVout, 3);
   s["rs_kohm"] = rnd(lastRs, 2);
   s["rs_base"] = rnd(rsCleanAir, 2);
@@ -1629,6 +1686,7 @@ bool wakeConsumed() {
   return false;
 }
 
+// BTN1 (GPIO 25): Short = Page / Dismiss Alert | Long = Select Next Crop
 void onNavShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
@@ -1645,10 +1703,13 @@ void onNavShort() {
 void onNavLong() {
   startBeep(120);
   if (wakeConsumed()) { renderUI(); return; }
-  if (cfg.lockManual) { showToast("LOCKED BY APP", "Calibrate from app"); renderUI(); return; }
-  startCalibration(SRC_MANUAL);
+  if (cfg.lockManual) { showToast("LOCKED BY APP", "Change crop in app"); renderUI(); return; }
+  setProfile((currentProfileIdx + 1) % MAX_PROFILES, SRC_MANUAL);
+  publishNow();
+  renderUI();
 }
 
+// BTN2 (GPIO 26): Short = Mute / Unmute | Long = Calibrate (Temp + Gas)
 void onActShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
@@ -1666,10 +1727,8 @@ void onActShort() {
 void onActLong() {
   startBeep(120);
   if (wakeConsumed()) { renderUI(); return; }
-  if (cfg.lockManual) { showToast("LOCKED BY APP", "Change crop in app"); renderUI(); return; }
-  setProfile((currentProfileIdx + 1) % MAX_PROFILES, SRC_MANUAL);
-  publishNow();
-  renderUI();
+  if (cfg.lockManual) { showToast("LOCKED BY APP", "Calibrate from app"); renderUI(); return; }
+  startCalibration(SRC_MANUAL);
 }
 
 void onSysShort() {

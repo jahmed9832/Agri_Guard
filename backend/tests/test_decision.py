@@ -7,7 +7,17 @@ from app.presets import STANDARD_PRESETS
 from app.schemas import TelemetryIn, TelemetryProfileIn, TelemetrySensorsIn, TelemetryShelfIn
 
 
-def make_telemetry(crop_code: str, temp_c: float | None, hum_pct: float | None, ratio: float, drop: float = 0.0, gas_conf: float = 1.0, consumed_pct: float = 5.0) -> TelemetryIn:
+def make_telemetry(
+    crop_code: str,
+    temp_c: float | None,
+    hum_pct: float | None,
+    ratio: float,
+    drop: float = 0.0,
+    gas_conf: float = 1.0,
+    consumed_pct: float = 5.0,
+    temp_base: float | None = None,
+    temp_band: float = 3.0,
+) -> TelemetryIn:
     p = next(x for x in STANDARD_PRESETS if x["code"] == crop_code)
     return TelemetryIn(
         id="CC-TEST01",
@@ -15,6 +25,8 @@ def make_telemetry(crop_code: str, temp_c: float | None, hum_pct: float | None, 
         sensors=TelemetrySensorsIn(
             temp_c=temp_c,
             hum_pct=hum_pct,
+            temp_base=temp_base,
+            temp_band=temp_band,
             ratio=ratio,
             drop_per_min=drop,
             gas_confidence=gas_conf,
@@ -92,3 +104,22 @@ def test_predictor_safety_merge_and_fallback():
     ok = pred.load_active_model("nonexistent/0.0.0")
     assert ok is False
     assert pred.model_name == "baseline-1.0"
+
+
+def test_calibrated_temp_baseline_and_shelf_msg():
+    ts = int(time.time())
+    # Calibrated at 26.0C (+/-3.0C): 27.5C is ALL GOOD with "Good ~..." msg2
+    ok_dec = compute_baseline_decision(make_telemetry("MILK", 27.5, 65.0, 0.98, temp_base=26.0, temp_band=3.0), ts)
+    assert ok_dec.level == 0
+    assert ok_dec.msg == "ALL GOOD"
+    assert ok_dec.msg2.startswith("Good ~")
+
+    # Rising +4.0C above calibrated 26.0C -> TOO HOT
+    hot_dec = compute_baseline_decision(make_telemetry("MILK", 30.0, 65.0, 0.98, temp_base=26.0, temp_band=3.0), ts)
+    assert hot_dec.level == 1
+    assert hot_dec.msg == "TOO HOT"
+
+    # Dropping -4.0C below calibrated 26.0C -> TOO COLD
+    cold_dec = compute_baseline_decision(make_telemetry("MILK", 22.0, 65.0, 0.98, temp_base=26.0, temp_band=3.0), ts)
+    assert cold_dec.level == 1
+    assert cold_dec.msg == "TOO COLD"

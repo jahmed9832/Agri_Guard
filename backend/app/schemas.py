@@ -53,6 +53,10 @@ class TelemetrySensorsIn(BaseModel):
     temp_c: float | None = None
     hum_pct: float | None = None
     dew_c: float | None = None
+    temp_base: float | None = None
+    temp_band: float = 3.0
+    storage_mode: bool = False
+    target_days: int = 0
     vout: float = 0.0
     rs_kohm: float = 125.0
     rs_base: float = 125.47
@@ -188,3 +192,10 @@ class BatchOutcomeIn(BaseModel):
     outcome: str = Field(pattern="^(good|spoiled|sold_early)$")
     outcome_note: str | None = None
     spoiled_at: datetime | None = None
+
+
+class StorageModeIn(BaseModel):
+    crop_code: str = Field(min_length=1, max_length=16)
+    target_days: float = Field(gt=0.1, le=365.0)
+    activate: bool = True
+    band_c: float = Field(default=2.0, ge=0.5, le=10.0)
