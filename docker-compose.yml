@@ -1,0 +1,25 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agriguard
+      POSTGRES_PASSWORD: agriguard_dev_password
+      POSTGRES_DB: agriguard
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  backend:
+    build: ./backend
+    environment:
+      AGRIGUARD_DATABASE_URL: postgresql+psycopg2://agriguard:agriguard_dev_password@db:5432/agriguard
+      AGRIGUARD_JWT_SECRET: change-this-in-production
+      AGRIGUARD_DEVICE_DEFAULT_KEY: change-me-123
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+
+volumes:
+  pgdata:

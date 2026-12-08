@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.db
+*.sqlite
+.env
+
+# ML artifacts (keep registry metadata, ignore large csv if needed)
+backend/ml/synthetic_samples.csv
+
+# Node / Expo
+node_modules/
+.expo/
+dist/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
