@@ -64,10 +64,12 @@ STANDARD_PRESETS: list[dict] = [
 
 def seed_presets(db: Session) -> None:
     allowed = {p["code"] for p in STANDARD_PRESETS}
+    existing = {p.code: p for p in db.query(CropProfile).filter(CropProfile.is_preset.is_(True)).all()}
+    if set(existing.keys()) == allowed:
+        return
     db.query(CropProfile).filter(CropProfile.is_preset.is_(True), ~CropProfile.code.in_(allowed)).delete(
         synchronize_session=False
     )
-    existing = {p.code: p for p in db.query(CropProfile).filter(CropProfile.is_preset.is_(True)).all()}
     for item in STANDARD_PRESETS:
         if item["code"] not in existing:
             db.add(CropProfile(**item, is_preset=True, owner_id=None))

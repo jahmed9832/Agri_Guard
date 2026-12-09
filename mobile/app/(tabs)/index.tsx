@@ -62,8 +62,9 @@ export default function HomeScreen() {
       }
       const list = await api.listDevices();
       setDevices(list);
-      for (const d of list) {
-        const lat = await api.getLatest(d.id).catch(() => null);
+      await Promise.all(
+        list.map(async (d) => {
+          const lat = await api.getLatest(d.id).catch(() => null);
         if (lat?.telemetry) {
           ingestTelemetry(d.id, {
             id: d.id,
@@ -124,7 +125,8 @@ export default function HomeScreen() {
             synthetic: lat.decision.synthetic,
           });
         }
-      }
+        })
+      );
     } catch {}
     setRefreshing(false);
   };
