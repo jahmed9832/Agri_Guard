@@ -57,8 +57,8 @@
 //  USER CONFIG
 // ======================================================================
 constexpr const char* AP_PASSWORD         = "agriguard123";     // min 8 chars
-constexpr const char* DEFAULT_WIFI_SSID   = "E-206~";
-constexpr const char* DEFAULT_WIFI_PASS   = "0242320005101282";
+constexpr const char* DEFAULT_WIFI_SSID   = "";
+constexpr const char* DEFAULT_WIFI_PASS   = "";
 constexpr const char* DEFAULT_BACKEND_URL = "https://agriguard-api-g7aq.onrender.com";
 constexpr const char* DEFAULT_DEVICE_KEY  = "agriguard_V1.0";    // provision per device via app
 constexpr bool        SERIAL_TELEMETRY    = true;
@@ -93,8 +93,8 @@ constexpr uint32_t PROVISIONAL_S      = 10;     // 0..10s: provisional fast-drop
 constexpr uint32_t STABILIZE_S        = 30;     // 10..30s: confidence ramps 0.5 -> 1.0
 constexpr float    PROVISIONAL_DROP   = 0.25f;  // large drop from boot ratio triggers alert
 constexpr float    RATE_WARN_PER_MIN  = 0.12f;  // massive rapid gas drop only
-constexpr uint8_t  ESCALATE_S         = 1;      // fast 1-tick alert escalation
-constexpr uint8_t  CLEAR_S            = 1;      // fast 1-tick recovery when gas/heat clears
+constexpr uint8_t  ESCALATE_S         = 3;      // 1.5s (3 ticks @ 2Hz) anti-chatter escalation
+constexpr uint8_t  CLEAR_S            = 4;      // 2.0s (4 ticks @ 2Hz) hysteresis recovery
 constexpr uint8_t  CAL_STEPS          = 20;
 constexpr uint32_t DHT_STALE_MS       = 30000;
 constexpr uint32_t DECISION_TTL_MS    = 15000;
@@ -271,6 +271,8 @@ CloudDecision cloudDec;
 bool alarmMuted = false;
 bool alertDismissed = false;
 unsigned long muteSinceMs = 0;
+bool autoMuteDone = false;
+float rsCalibratedRef = 120.0f;
 unsigned long alertStartedMs = 0;
 uint8_t escCnt = 0, clearCnt = 0;
 const char* eventTag = "boot";
@@ -294,13 +296,14 @@ unsigned long bootMs = 0;
 // network shared state
 String statusJson = "{}";
 String pendingCmd = "";
-String cloudOutJson = "";
-String ackOutJson = "";
+constexpr int CLOUD_TX_CAP = 12;
+String cloudTxRing[CLOUD_TX_CAP];
+int cloudTxHead = 0, cloudTxTail = 0, cloudTxCount = 0;
 SemaphoreHandle_t jsonMutex;
+SemaphoreHandle_t fsMutex;
 volatile bool pendingFlag = false;
-volatile bool cloudOutFlag = false;
-volatile bool ackOutFlag = false;
 volatile bool pushNow = false;
+volatile bool reconnectCloudWs = false;
 volatile uint8_t backendState = 0;   // 0=off, 1=ok, 2=error
 volatile int lastHttpCode = 0;
 volatile bool wsCloudConnected = false;
@@ -318,6 +321,7 @@ constexpr unsigned long LONG_PRESS_MS = 900;
 
 void renderUI();
 void publishNow();
+void queueCloudSend(const String& msg);
 void refreshStatusJson();
 String processBody(const String& body, CmdSrc src, bool trusted, const char* hdrKey, bool* authFail);
 
@@ -495,30 +499,38 @@ void loadAll() {
 }
 
 void bufferOfflineSample(const String& jsonLine) {
-  if (!littleFsReady) return;
+  if (!littleFsReady || !fsMutex) return;
+  if (xSemaphoreTake(fsMutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
   File f = LittleFS.open(OFFLINE_LOG_PATH, FILE_APPEND);
-  if (!f) return;
+  if (!f) { xSemaphoreGive(fsMutex); return; }
   if (f.size() > OFFLINE_MAX_LINES * 600) {
     f.close();
     LittleFS.remove(OFFLINE_LOG_PATH);
     f = LittleFS.open(OFFLINE_LOG_PATH, FILE_APPEND);
-    if (!f) return;
+    if (!f) { xSemaphoreGive(fsMutex); return; }
   }
   f.println(jsonLine);
   f.close();
+  xSemaphoreGive(fsMutex);
 }
 
 void replayOfflineSamples() {
-  if (!littleFsReady || !wsCloudConnected || !LittleFS.exists(OFFLINE_LOG_PATH)) return;
+  if (!littleFsReady || !wsCloudConnected || !fsMutex) return;
+  if (xSemaphoreTake(fsMutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+  if (!LittleFS.exists(OFFLINE_LOG_PATH)) { xSemaphoreGive(fsMutex); return; }
   File f = LittleFS.open(OFFLINE_LOG_PATH, FILE_READ);
-  if (!f) return;
+  if (!f) { xSemaphoreGive(fsMutex); return; }
   int sent = 0;
   String remainder;
   while (f.available()) {
     String line = f.readStringUntil('\n');
     line.trim();
     if (line.length() < 10) continue;
-    if (sent < 20 && wsCloudConnected && !cloudOutFlag) {
+    int qCount = 0;
+    xSemaphoreTake(jsonMutex, portMAX_DELAY);
+    qCount = cloudTxCount;
+    xSemaphoreGive(jsonMutex);
+    if (sent < 8 && wsCloudConnected && qCount < (CLOUD_TX_CAP - 3)) {
       int idx = line.indexOf("\"buffered\":false");
       if (idx > 0) line.replace("\"buffered\":false", "\"buffered\":true");
       queueCloudSend(line);
@@ -534,6 +546,7 @@ void replayOfflineSamples() {
     File fw = LittleFS.open(OFFLINE_LOG_PATH, FILE_WRITE);
     if (fw) { fw.print(remainder); fw.close(); }
   }
+  xSemaphoreGive(fsMutex);
 }
 
 // ======================================================================
@@ -607,7 +620,10 @@ void trackBaselineDrift() {
     if (driftStableStartMs == 0) driftStableStartMs = now;
     if ((now - driftStableStartMs) > 1800000UL && (now - lastDriftNudgeMs) > 3600000UL) {
       float delta = constrain(lastRs - rsCleanAir, -rsCleanAir * 0.005f, rsCleanAir * 0.005f);
-      rsCleanAir += delta;
+      float nextBase = rsCleanAir + delta;
+      float loCap = rsCalibratedRef * 0.90f;
+      float hiCap = rsCalibratedRef * 1.10f;
+      rsCleanAir = constrain(nextBase, loCap, hiCap);
       lastDriftNudgeMs = now;
       saveSettings();
       eventTag = "baseline_drift_nudge";
@@ -655,27 +671,39 @@ uint16_t computeReasons() {
   const Profile& p = profiles[currentProfileIdx];
   uint16_t r = 0;
 
-  // Never auto-trigger alerts during first 15s of boot, if no sensor, or before room calibration
+  // Startup guard (15s)
   if ((millis() - bootMs) < 15000UL) return 0;
-  if (!validDht() && !validGas()) return 0;
-  if (!sessionCalibrated) return 0;
 
-  if (validGas()) {
+  // Fail-safe: alert if climate sensor is disconnected/stale
+  if (!validDht()) {
+    r |= R_SENSOR;
+  } else {
+    float effMax = !isnan(tempBase) ? fminf(p.tempMax, tempBase + tempBandC) : p.tempMax;
+    float effMin = !isnan(tempBase) ? fmaxf(p.tempMin, tempBase - tempBandC) : p.tempMin;
+    float hTemp = (currentReasons & R_TEMP_HI) ? 0.5f : 0.0f;
+    float lTemp = (currentReasons & R_TEMP_LO) ? 0.5f : 0.0f;
+    float hHum  = (currentReasons & R_HUM_HI)  ? 2.0f : 0.0f;
+    if (lastTemp > (effMax - hTemp)) r |= R_TEMP_HI;
+    if (lastTemp < (effMin + lTemp)) r |= R_TEMP_LO;
+    if (lastHum >= (p.humMax - hHum)) r |= R_HUM_HI;
+  }
+
+  // Shelf-life consumption alerts
+  float pct = consumedFrac * 100.0f;
+  if (pct >= (float)cfg.shelfCritPct) r |= R_SHELF_CRIT;
+  else if (pct >= (float)cfg.shelfWarnPct) r |= R_SHELF_WARN;
+
+  // Gas alerts (require room calibration)
+  if (sessionCalibrated && validGas()) {
     if (isProvisional()) {
       if (bootFirstRatio > 0.30f && (bootFirstRatio - lastRatio) > PROVISIONAL_DROP) r |= R_RATE;
     } else {
-      if (lastRatio < p.ratioCrit) r |= R_GAS_CRIT;
-      else if (lastRatio < p.ratioWarn) r |= R_GAS_WARN;
+      float hCrit = (currentReasons & R_GAS_CRIT) ? 0.02f : 0.0f;
+      float hWarn = (currentReasons & R_GAS_WARN) ? 0.02f : 0.0f;
+      if (lastRatio < (p.ratioCrit + hCrit)) r |= R_GAS_CRIT;
+      else if (lastRatio < (p.ratioWarn + hWarn)) r |= R_GAS_WARN;
       if (rateCount >= 5 && ratioDropPerMin > RATE_WARN_PER_MIN && lastRatio < 0.92f) r |= R_RATE;
     }
-  }
-
-  if (validDht()) {
-    float effMax = !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
-    float effMin = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;
-    if (lastTemp > effMax) r |= R_TEMP_HI;
-    if (lastTemp < effMin) r |= R_TEMP_LO;
-    if (lastHum >= p.humMax)  r |= R_HUM_HI;
   }
 
   return r;
@@ -704,6 +732,7 @@ void syncEffectiveAlert(AlertLevel newLocal) {
 
   if (currentAlert > oldEffective) {
     alertDismissed = false;
+    autoMuteDone = false;
     alertStartedMs = millis();
     if (currentAlert == ALERT_CRIT) alarmMuted = false;
     if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
@@ -711,7 +740,7 @@ void syncEffectiveAlert(AlertLevel newLocal) {
     pushNow = true;
   } else if (currentAlert < oldEffective) {
     eventTag = (currentAlert == ALERT_NONE) ? "alert_clear" : "alert_reduce";
-    if (currentAlert == ALERT_NONE) { alarmMuted = false; alertDismissed = false; alertStartedMs = 0; }
+    if (currentAlert == ALERT_NONE) { alarmMuted = false; autoMuteDone = false; alertDismissed = false; alertStartedMs = 0; }
     pushNow = true;
   }
 }
@@ -731,14 +760,25 @@ void updateAlertState() {
   }
   syncEffectiveAlert(nextLocal);
 
-  // Auto-stop buzzer & alert screen after 5 seconds max
-  if (currentAlert != ALERT_NONE && alertStartedMs > 0 && (millis() - alertStartedMs) >= 5000UL) {
+  // Auto-mute once after 5 seconds (allows manual unmute & tracks muteSinceMs accurately)
+  if (currentAlert != ALERT_NONE && !autoMuteDone && alertStartedMs > 0 &&
+      (millis() - alertStartedMs) >= 5000UL) {
+    autoMuteDone = true;
     alarmMuted = true;
+    muteSinceMs = millis();
     alertDismissed = true;
   }
 
-  if (alarmMuted && cfg.autoUnmuteMin > 0 &&
-      (millis() - muteSinceMs) > (unsigned long)cfg.autoUnmuteMin * 60000UL) {
+  // Re-sound critical alarm every 60s if critical condition persists
+  if (currentAlert == ALERT_CRIT && alarmMuted && muteSinceMs > 0 &&
+      (millis() - muteSinceMs) >= 60000UL) {
+    alarmMuted = false;
+    autoMuteDone = false;
+    alertStartedMs = millis();
+  }
+
+  if (alarmMuted && currentAlert == ALERT_WARN && cfg.autoUnmuteMin > 0 &&
+      muteSinceMs > 0 && (millis() - muteSinceMs) > (unsigned long)cfg.autoUnmuteMin * 60000UL) {
     alarmMuted = false;
   }
 }
@@ -749,8 +789,8 @@ uint8_t computeLocalRiskPct() {
   const Profile& p = profiles[currentProfileIdx];
   float r = consumedFrac * 40.0f + (validGas() ? gasSpoilFrac() * 55.0f : 0.0f);
   if (validDht()) {
-    float effMax = !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
-    float effMin = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;
+    float effMax = !isnan(tempBase) ? fminf(p.tempMax, tempBase + tempBandC) : p.tempMax;
+    float effMin = !isnan(tempBase) ? fmaxf(p.tempMin, tempBase - tempBandC) : p.tempMin;
     if (lastTemp > effMax) r += fminf(45.0f, (lastTemp - effMax) * 10.0f);
     if (lastTemp < effMin) r += fminf(40.0f, (effMin - lastTemp) * 10.0f);
     if (lastHum >= p.humMax) r += 20.0f;
@@ -1210,6 +1250,7 @@ void calibrationTick() {
     return;
   }
   rsCleanAir = base;
+  rsCalibratedRef = base;
   if (validDht()) tempBase = lastTemp;
   sessionCalibrated = true;
   bufferFilled = false; bufferIndex = 0;
@@ -1338,6 +1379,8 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     } else if (!en) {
       tempBase = NAN;
       sessionCalibrated = false;
+      profiles[currentProfileIdx] = DEFAULT_PROFILES[currentProfileIdx];
+      saveProfiles();
     }
     cfgVersion++;
     saveSettings();
@@ -1384,9 +1427,7 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     strlcpy(cfg.wifiPass, o["pass"] | "", sizeof(cfg.wifiPass));
     xSemaphoreGive(jsonMutex);
     saveSettings();
-    cloudWsStarted = false;
-    wsCloudConnected = false;
-    wsClient.disconnect();
+    reconnectCloudWs = true;
     WiFi.disconnect(false);
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
     showToast("WIFI SAVED", cfg.wifiSsid);
@@ -1398,9 +1439,7 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     if (o["interval"].is<int>()) cfg.postIntervalS = constrain((int)o["interval"], 1, 3600);
     xSemaphoreGive(jsonMutex);
     saveSettings();
-    cloudWsStarted = false;
-    wsCloudConnected = false;
-    wsClient.disconnect();
+    reconnectCloudWs = true;
     showToast("BACKEND SAVED", cfg.backendUrl[0] ? "Cloud sync ON" : "Cloud sync OFF");
     return true;
   }
@@ -1417,10 +1456,15 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
 }
 
 void queueCloudSend(const String& msg) {
-  if (!wsCloudConnected) return;
+  if (!wsCloudConnected || msg.length() == 0) return;
   xSemaphoreTake(jsonMutex, portMAX_DELAY);
-  cloudOutJson = msg;
-  cloudOutFlag = true;
+  if (cloudTxCount >= CLOUD_TX_CAP) {
+    cloudTxHead = (cloudTxHead + 1) % CLOUD_TX_CAP;
+    cloudTxCount--;
+  }
+  cloudTxRing[cloudTxTail] = msg;
+  cloudTxTail = (cloudTxTail + 1) % CLOUD_TX_CAP;
+  cloudTxCount++;
   xSemaphoreGive(jsonMutex);
 }
 
@@ -1435,10 +1479,7 @@ void sendCloudAck(const char* cmdId, bool ok, const char* errStr) {
   d["cfg_version"] = cfgVersion;
   String s;
   serializeJson(d, s);
-  xSemaphoreTake(jsonMutex, portMAX_DELAY);
-  ackOutJson = s;
-  ackOutFlag = true;
-  xSemaphoreGive(jsonMutex);
+  queueCloudSend(s);
 }
 
 String processBody(const String& body, CmdSrc src, bool trusted, const char* hdrKey, bool* authFail = nullptr) {
@@ -1475,7 +1516,9 @@ String processBody(const String& body, CmdSrc src, bool trusted, const char* hdr
   if (root.is<JsonArray>()) {
     for (JsonObject o : root.as<JsonArray>()) runOne(o);
   } else if (root["commands"].is<JsonArray>()) {
-    for (JsonObject o : root["commands"].as<JsonArray>()) runOne(o);
+    JsonArray cmds = root["commands"].as<JsonArray>();
+    if (cmds.size() == 0) return "{\"ok\":true,\"commands\":0}";
+    for (JsonObject o : cmds) runOne(o);
   } else if (root.is<JsonObject>()) {
     runOne(root.as<JsonObject>());
   }
@@ -1682,6 +1725,7 @@ void handleCloudMessage(const String& msg) {
   if (deserializeJson(d, msg)) return;
   const char* t = d["type"] | "";
   if (!strcmp(t, "decision")) {
+    xSemaphoreTake(jsonMutex, portMAX_DELAY);
     cloudDec.valid = true;
     cloudDec.level = d["level"] | 0;
     cloudDec.riskPct = (uint8_t)constrain((int)roundf((d["risk"] | 0.0f) * 100.0f), 0, 100);
@@ -1689,7 +1733,7 @@ void handleCloudMessage(const String& msg) {
     cloudDec.receivedMs = millis();
     strlcpy(cloudDec.msg, d["msg"] | "ALERT", sizeof(cloudDec.msg));
     strlcpy(cloudDec.msg2, d["msg2"] | "", sizeof(cloudDec.msg2));
-    syncEffectiveAlert(localAlert);
+    xSemaphoreGive(jsonMutex);
   } else if (!strcmp(t, "command") || d["cmd"].is<const char*>()) {
     xSemaphoreTake(jsonMutex, portMAX_DELAY);
     pendingCmd = msg;
@@ -1766,7 +1810,17 @@ void netTask(void*) {
 
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(25));
-    if (WiFi.status() != WL_CONNECTED) continue;
+    if (reconnectCloudWs) {
+      reconnectCloudWs = false;
+      wsClient.disconnect();
+      wsCloudConnected = false;
+      cloudWsStarted = false;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+      wsCloudConnected = false;
+      backendState = 2;
+      continue;
+    }
 
     char url[sizeof(cfg.backendUrl)], key[sizeof(cfg.deviceKey)];
     uint16_t intervalS;
@@ -1782,24 +1836,20 @@ void netTask(void*) {
     if (!cloudWsStarted) startCloudWs();
     wsClient.loop();
 
-    if (ackOutFlag) {
-      String ackOut;
-      xSemaphoreTake(jsonMutex, portMAX_DELAY);
-      ackOut = ackOutJson;
-      ackOutJson = "";
-      ackOutFlag = false;
-      xSemaphoreGive(jsonMutex);
-      if (wsCloudConnected && ackOut.length() > 0) wsClient.sendTXT(ackOut);
-    }
-
-    if (cloudOutFlag) {
+    while (wsCloudConnected) {
       String out;
+      bool hasMore = false;
       xSemaphoreTake(jsonMutex, portMAX_DELAY);
-      out = cloudOutJson;
-      cloudOutJson = "";
-      cloudOutFlag = false;
+      if (cloudTxCount > 0) {
+        out = cloudTxRing[cloudTxHead];
+        cloudTxRing[cloudTxHead] = "";
+        cloudTxHead = (cloudTxHead + 1) % CLOUD_TX_CAP;
+        cloudTxCount--;
+        hasMore = true;
+      }
       xSemaphoreGive(jsonMutex);
-      if (wsCloudConnected && out.length() > 0) wsClient.sendTXT(out);
+      if (!hasMore) break;
+      if (out.length() > 0) wsClient.sendTXT(out);
     }
 
     if (wsCloudConnected) continue;
@@ -1835,7 +1885,7 @@ void netTask(void*) {
       backendState = 1;
       String resp = http.getString();
       resp.trim();
-      if (resp.length() > 1 && (resp[0] == '{' || resp[0] == '[')) {
+      if (resp.length() > 1 && resp.indexOf("\"cmd\"") >= 0 && (resp[0] == '{' || resp[0] == '[')) {
         xSemaphoreTake(jsonMutex, portMAX_DELAY);
         pendingCmd = resp; pendingFlag = true;
         xSemaphoreGive(jsonMutex);
@@ -1883,7 +1933,7 @@ void initNetwork() {
   wsServer.begin();
   wsServer.onEvent(wsServerEvent);
 
-  xTaskCreatePinnedToCore(netTask, "net", 12288, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
 }
 
 void pollSerialCommands() {
@@ -1939,9 +1989,7 @@ void onNavLong() {
   startBeep(120);
   if (wakeConsumed()) { renderUI(); return; }
   if (bootStage == STAGE_CROP_MENU) {
-    bootStage = STAGE_CALIB_PROMPT;
-    bootStageMs = millis();
-    saveBatch();
+    setProfile(currentProfileIdx, SRC_MANUAL);
     renderUI();
     return;
   }
@@ -1956,9 +2004,7 @@ void onActShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
   if (bootStage == STAGE_CROP_MENU) {
-    bootStage = STAGE_CALIB_PROMPT;
-    bootStageMs = millis();
-    saveBatch();
+    setProfile(currentProfileIdx, SRC_MANUAL);
     renderUI();
     return;
   }
@@ -2025,6 +2071,7 @@ void setup() {
   bootMs = millis();
   bootReasonStr = getBootReasonStr();
   jsonMutex = xSemaphoreCreateMutex();
+  fsMutex = xSemaphoreCreateMutex();
   littleFsReady = LittleFS.begin(true);
 
   pinMode(BTN_NAV_PIN, INPUT_PULLUP);

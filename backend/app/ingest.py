@@ -22,10 +22,19 @@ async def ingest_telemetry(
     ts_unix = payload.ts if payload.ts and payload.ts > 1700000000 else int(now.timestamp())
     sample_dt = datetime.fromtimestamp(ts_unix, tz=timezone.utc)
 
-    # Dedupe by monotonic seq if not buffered replay
+    # Dedupe by monotonic seq if not buffered replay, and prevent duplicate replay rows
     if not payload.buffered and payload.seq > 0 and payload.seq == device.last_seq:
         decision = predictor.predict(payload, ts_unix)
         return decision, []
+    if payload.buffered and payload.seq > 0:
+        dup = (
+            db.query(Telemetry.id)
+            .filter(Telemetry.device_id == device.id, Telemetry.seq == payload.seq, Telemetry.ts == sample_dt)
+            .first()
+        )
+        if dup:
+            decision = predictor.predict(payload, ts_unix)
+            return decision, []
 
     device.online = True
     device.last_seen = now
