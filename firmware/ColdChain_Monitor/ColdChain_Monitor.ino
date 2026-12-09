@@ -315,7 +315,11 @@ static float rnd(float v, int d) {
 }
 
 bool validDht() {
-  return lastDhtOkMs != 0 && (millis() - lastDhtOkMs) < DHT_STALE_MS;
+  return lastDhtOkMs != 0 && (millis() - lastDhtOkMs) < DHT_STALE_MS && !isnan(lastTemp) && !isnan(lastHum);
+}
+
+bool validGas() {
+  return lastVout > 0.08f && lastVout < (MQ_VCC - 0.08f) && lastRs >= 1.0f && lastRs <= 5000.0f;
 }
 
 bool isProvisional() { return (millis() - bootMs) < (PROVISIONAL_S * 1000UL); }
@@ -622,14 +626,19 @@ uint16_t computeReasons() {
   const Profile& p = profiles[currentProfileIdx];
   uint16_t r = 0;
 
-  if (isProvisional()) {
-    // Quick-start provisional: only large sudden drop or critical threshold
-    if (bootFirstRatio > 0.2f && (bootFirstRatio - lastRatio) > PROVISIONAL_DROP) r |= R_RATE;
-    if (lastRatio < p.ratioCrit) r |= R_GAS_CRIT;
-  } else {
-    if (lastRatio < p.ratioCrit) r |= R_GAS_CRIT;
-    else if (lastRatio < p.ratioWarn) r |= R_GAS_WARN;
-    if (rateCount >= 7 && ratioDropPerMin > RATE_WARN_PER_MIN && lastRatio < 0.95f) r |= R_RATE;
+  // Never auto-trigger alerts during first 15s of boot or if neither sensor has a valid reading
+  if ((millis() - bootMs) < 15000UL) return 0;
+  if (!validDht() && !validGas()) return 0;
+
+  if (validGas()) {
+    if (isProvisional()) {
+      // Quick-start provisional: only large sudden drop from boot sample
+      if (bootFirstRatio > 0.30f && (bootFirstRatio - lastRatio) > PROVISIONAL_DROP) r |= R_RATE;
+    } else {
+      if (lastRatio < p.ratioCrit) r |= R_GAS_CRIT;
+      else if (lastRatio < p.ratioWarn) r |= R_GAS_WARN;
+      if (rateCount >= 7 && ratioDropPerMin > RATE_WARN_PER_MIN && lastRatio < 0.95f) r |= R_RATE;
+    }
   }
 
   if (validDht()) {
@@ -638,13 +647,13 @@ uint16_t computeReasons() {
     if (lastTemp > effMax) r |= R_TEMP_HI;
     if (lastTemp < effMin) r |= R_TEMP_LO;
     if (lastHum >= p.humMax)  r |= R_HUM_HI;
-  } else if ((millis() - bootMs) > DHT_STALE_MS) {
-    r |= R_SENSOR;
   }
 
-  float pct = consumedFrac * 100.0f;
-  if (pct >= cfg.shelfCritPct) r |= R_SHELF_CRIT;
-  else if (pct >= cfg.shelfWarnPct) r |= R_SHELF_WARN;
+  if (validDht() || validGas()) {
+    float pct = consumedFrac * 100.0f;
+    if (pct >= cfg.shelfCritPct) r |= R_SHELF_CRIT;
+    else if (pct >= cfg.shelfWarnPct) r |= R_SHELF_WARN;
+  }
   return r;
 }
 
@@ -653,7 +662,7 @@ AlertLevel levelFromReasons(uint16_t r) {
   bool climate = r & (R_TEMP_HI | R_HUM_HI);
   if (r & (R_GAS_CRIT | R_SHELF_CRIT)) return ALERT_CRIT;
   if (gasAny && climate) return ALERT_CRIT;
-  if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE | R_SENSOR)) return ALERT_WARN;
+  if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE)) return ALERT_WARN;
   return ALERT_NONE;
 }
 
