@@ -1,0 +1,200 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import i18n from '../i18n';
+import {
+  CommandRecord,
+  CommandState,
+  DecisionPayload,
+  DeviceSummary,
+  TelemetryData,
+} from '../types/protocol';
+
+const DEFAULT_API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://192.168.0.190:8000';
+
+export interface CriticalAlertModalData {
+  deviceId: string;
+  deviceName: string;
+  msg: string;
+  msg2: string;
+  adviceEn: string;
+  adviceBn: string;
+}
+
+interface AppState {
+  token: string | null;
+  userId: number | null;
+  userName: string;
+  language: 'bn' | 'en';
+  darkMode: boolean;
+  apiUrl: string;
+  localMode: boolean;
+  localIp: string;
+  deviceKey: string;
+  wsConnected: boolean;
+
+  devices: DeviceSummary[];
+  telemetryByDevice: Record<string, TelemetryData>;
+  decisionByDevice: Record<string, DecisionPayload>;
+  lastSeenByDevice: Record<string, number>;
+  historyByDevice: Record<string, Array<{ ts: number; temp: number | null; hum: number | null; ratio: number }>>;
+  commands: Record<string, CommandRecord>;
+  criticalModal: CriticalAlertModalData | null;
+
+  setAuth: (token: string | null, userId?: number | null, name?: string) => Promise<void>;
+  hydrateToken: () => Promise<void>;
+  setLanguage: (lang: 'bn' | 'en') => void;
+  setDarkMode: (dark: boolean) => void;
+  setApiUrl: (url: string) => void;
+  setLocalMode: (enabled: boolean, ip?: string) => void;
+  setDeviceKey: (key: string) => void;
+  setWsConnected: (ok: boolean) => void;
+  setDevices: (devs: DeviceSummary[]) => void;
+
+  ingestTelemetry: (deviceId: string, data: TelemetryData) => void;
+  ingestDecision: (dec: DecisionPayload) => void;
+  setDeviceOnline: (deviceId: string, online: boolean) => void;
+
+  upsertCommand: (cmd: CommandRecord) => void;
+  updateCommandState: (cmdId: string, state: CommandState, error?: string | null) => void;
+
+  setCriticalModal: (modal: CriticalAlertModalData | null) => void;
+}
+
+export const useAppStore = create<AppState>()(
+  persist(
+    (set, get) => ({
+      token: null,
+      userId: null,
+      userName: 'Farmer',
+      language: 'bn',
+      darkMode: false,
+      apiUrl: DEFAULT_API_URL,
+      localMode: false,
+      localIp: '192.168.4.1',
+      deviceKey: 'agriguard_V1.0',
+      wsConnected: false,
+
+      devices: [],
+      telemetryByDevice: {},
+      decisionByDevice: {},
+      lastSeenByDevice: {},
+      historyByDevice: {},
+      commands: {},
+      criticalModal: null,
+
+      setAuth: async (token, userId = null, name = 'Farmer') => {
+        if (token) {
+          await SecureStore.setItemAsync('agriguard_jwt', token).catch(() => {});
+        } else {
+          await SecureStore.deleteItemAsync('agriguard_jwt').catch(() => {});
+        }
+        set({ token, userId, userName: name });
+      },
+
+      hydrateToken: async () => {
+        const stored = await SecureStore.getItemAsync('agriguard_jwt').catch(() => null);
+        if (stored && !get().token) {
+          set({ token: stored });
+        }
+      },
+
+      setLanguage: (language) => {
+        i18n.changeLanguage(language);
+        set({ language });
+      },
+
+      setDarkMode: (darkMode) => set({ darkMode }),
+      setApiUrl: (apiUrl) => set({ apiUrl: apiUrl.trim().replace(/\/+$/, '') }),
+      setLocalMode: (localMode, ip) =>
+        set((s) => ({ localMode, localIp: ip ? ip.trim() : s.localIp })),
+      setDeviceKey: (deviceKey) => set({ deviceKey }),
+      setWsConnected: (wsConnected) => set({ wsConnected }),
+      setDevices: (devices) => set({ devices }),
+
+      ingestTelemetry: (deviceId, data) =>
+        set((s) => {
+          const prevHist = s.historyByDevice[deviceId] || [];
+          const point = {
+            ts: Date.now(),
+            temp: data.sensors?.temp_c ?? null,
+            hum: data.sensors?.hum_pct ?? null,
+            ratio: data.sensors?.ratio ?? 1.0,
+          };
+          const nextHist = [...prevHist.slice(-59), point];
+          return {
+            telemetryByDevice: { ...s.telemetryByDevice, [deviceId]: data },
+            lastSeenByDevice: { ...s.lastSeenByDevice, [deviceId]: Date.now() },
+            historyByDevice: { ...s.historyByDevice, [deviceId]: nextHist },
+          };
+        }),
+
+      ingestDecision: (dec) =>
+        set((s) => {
+          const dev = s.devices.find((d) => d.id === dec.device_id);
+          const nextModal =
+            dec.level === 2
+              ? {
+                  deviceId: dec.device_id,
+                  deviceName: dev?.name || dec.device_id,
+                  msg: dec.msg,
+                  msg2: dec.msg2,
+                  adviceEn: dec.advice_en,
+                  adviceBn: dec.advice_bn,
+                }
+              : s.criticalModal;
+          return {
+            decisionByDevice: { ...s.decisionByDevice, [dec.device_id]: dec },
+            criticalModal: nextModal,
+          };
+        }),
+
+      setDeviceOnline: (deviceId, online) =>
+        set((s) => ({
+          devices: s.devices.map((d) => (d.id === deviceId ? { ...d, online } : d)),
+        })),
+
+      upsertCommand: (cmd) =>
+        set((s) => ({
+          commands: { ...s.commands, [cmd.cmd_id]: cmd },
+        })),
+
+      updateCommandState: (cmdId, state, error = null) =>
+        set((s) => {
+          const existing = s.commands[cmdId];
+          if (!existing) return s;
+          return {
+            commands: {
+              ...s.commands,
+              [cmdId]: {
+                ...existing,
+                state,
+                error,
+                acked_at: state === 'acked' ? new Date().toISOString() : existing.acked_at,
+              },
+            },
+          };
+        }),
+
+      setCriticalModal: (criticalModal) => set({ criticalModal }),
+    }),
+    {
+      name: 'agriguard-storage',
+      storage: createJSONStorage(() => AsyncStorage),
+      partialize: (s) => ({
+        language: s.language,
+        darkMode: s.darkMode,
+        apiUrl: s.apiUrl,
+        localIp: s.localIp,
+        deviceKey: s.deviceKey,
+        devices: s.devices,
+        telemetryByDevice: s.telemetryByDevice,
+        decisionByDevice: s.decisionByDevice,
+        lastSeenByDevice: s.lastSeenByDevice,
+        userId: s.userId,
+        userName: s.userName,
+      }),
+    }
+  )
+);

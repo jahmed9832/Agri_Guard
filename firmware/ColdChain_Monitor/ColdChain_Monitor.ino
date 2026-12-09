@@ -57,10 +57,10 @@
 //  USER CONFIG
 // ======================================================================
 constexpr const char* AP_PASSWORD         = "agriguard123";     // min 8 chars
-constexpr const char* DEFAULT_WIFI_SSID   = "";
-constexpr const char* DEFAULT_WIFI_PASS   = "";
-constexpr const char* DEFAULT_BACKEND_URL = "";                 // e.g. "http://192.168.1.10:8000"
-constexpr const char* DEFAULT_DEVICE_KEY  = "change-me-123";    // provision per device via app
+constexpr const char* DEFAULT_WIFI_SSID   = "E-206~";
+constexpr const char* DEFAULT_WIFI_PASS   = "0242320005101282";
+constexpr const char* DEFAULT_BACKEND_URL = "http://192.168.0.190:8000";                 // e.g. "http://192.168.1.10:8000"
+constexpr const char* DEFAULT_DEVICE_KEY  = "agriguard_V1.0";    // provision per device via app
 constexpr bool        SERIAL_TELEMETRY    = true;
 
 // --- Pins ---

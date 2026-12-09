@@ -1,0 +1,127 @@
+import { useAppStore } from '../store/useAppStore';
+import {
+  AlertItem,
+  AnalyticsSummary,
+  BatchRecord,
+  CommandRecord,
+  CropProfile,
+  DeviceSummary,
+  StorageRecommendation,
+} from '../types/protocol';
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const { apiUrl, token } = useAppStore.getState();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${apiUrl}${path}`, { ...init, headers });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let msg = `HTTP ${res.status}`;
+    try {
+      const j = JSON.parse(text);
+      if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
+    } catch {}
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  healthz: () => apiFetch<{ status: string; model: string; synthetic: boolean }>('/healthz'),
+
+  login: (email: string, password: string) =>
+    apiFetch<{ access_token: string; user_id: number; name: string; language: string }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  register: (email: string, name: string, password: string, language: 'bn' | 'en') =>
+    apiFetch<{ access_token: string; user_id: number; name: string; language: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, name, password, language }),
+    }),
+
+  listDevices: () => apiFetch<DeviceSummary[]>('/api/v1/devices'),
+
+  claimDevice: (device_id: string, name?: string) =>
+    apiFetch<{ ok: boolean; device_id: string; name: string }>('/api/v1/devices/claim', {
+      method: 'POST',
+      body: JSON.stringify({ device_id, name }),
+    }),
+
+  getLatest: (deviceId: string) => apiFetch<any>(`/api/v1/devices/${deviceId}/latest`),
+
+  getTelemetry: (deviceId: string, hours = 6) =>
+    apiFetch<Array<any>>(`/api/v1/devices/${deviceId}/telemetry?hours=${hours}`),
+
+  getAnalytics: (deviceId: string, hours = 24) =>
+    apiFetch<AnalyticsSummary>(`/api/v1/devices/${deviceId}/analytics?hours=${hours}`),
+
+  listProfiles: () => apiFetch<CropProfile[]>('/api/v1/profiles'),
+
+  createProfile: (payload: Omit<CropProfile, 'id' | 'is_preset'>) =>
+    apiFetch<CropProfile>('/api/v1/profiles', { method: 'POST', body: JSON.stringify(payload) }),
+
+  applyProfile: (deviceId: string, profileId: number) =>
+    apiFetch<{ ok: boolean; cmd_id: string; cfg_version: number }>(
+      `/api/v1/devices/${deviceId}/apply-profile/${profileId}`,
+      { method: 'POST' }
+    ),
+
+  getTargetStorage: (cropCode: string, days: number) =>
+    apiFetch<StorageRecommendation>(`/api/v1/profiles/${cropCode}/target-storage?days=${days}`),
+
+  startSession: (deviceId: string, crop_code: string, target_days: number, require_calibration = true) =>
+    apiFetch<{
+      ok: boolean;
+      batch_id: number;
+      cmd_id: string;
+      prompt: string | null;
+      recommendation: StorageRecommendation;
+    }>(`/api/v1/devices/${deviceId}/session`, {
+      method: 'POST',
+      body: JSON.stringify({ crop_code, target_days, require_calibration }),
+    }),
+
+  sendCommand: (deviceId: string, cmd: string, payload: Record<string, any> = {}) =>
+    apiFetch<CommandRecord>(`/api/v1/devices/${deviceId}/commands`, {
+      method: 'POST',
+      body: JSON.stringify({ cmd, payload }),
+    }),
+
+  listCommands: (deviceId: string) => apiFetch<CommandRecord[]>(`/api/v1/devices/${deviceId}/commands`),
+
+  listAlerts: (deviceId?: string, activeOnly = false) => {
+    const q = new URLSearchParams();
+    if (deviceId) q.set('device_id', deviceId);
+    if (activeOnly) q.set('active_only', 'true');
+    return apiFetch<AlertItem[]>(`/api/v1/alerts?${q.toString()}`);
+  },
+
+  ackAlert: (alertId: number) => apiFetch<{ ok: boolean }>(`/api/v1/alerts/${alertId}/ack`, { method: 'POST' }),
+  resolveAlert: (alertId: number) => apiFetch<{ ok: boolean }>(`/api/v1/alerts/${alertId}/resolve`, { method: 'POST' }),
+
+  listBatches: (deviceId: string) => apiFetch<BatchRecord[]>(`/api/v1/devices/${deviceId}/batches`),
+  recordBatchOutcome: (deviceId: string, batchId: number, outcome: 'good' | 'spoiled' | 'sold_early', note?: string) =>
+    apiFetch<BatchRecord>(`/api/v1/devices/${deviceId}/batches/${batchId}/outcome`, {
+      method: 'POST',
+      body: JSON.stringify({ outcome, outcome_note: note }),
+    }),
+
+  modelInfo: () => apiFetch<{ model: string; model_kind: string; synthetic: boolean; metadata: any }>('/api/v1/model/info'),
+
+  // Local-direct mode (ESP32 AP 192.168.4.1 or LAN IP)
+  localSendCmd: async (ip: string, key: string, cmdObj: Record<string, any>) => {
+    const res = await fetch(`http://${ip}/api/cmd`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Key': key },
+      body: JSON.stringify(cmdObj),
+    });
+    if (!res.ok) throw new Error(`Local HTTP ${res.status}`);
+    return res.json();
+  },
+};

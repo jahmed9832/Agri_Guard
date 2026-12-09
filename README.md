@@ -41,6 +41,15 @@ python -m scripts.simulator --crop MILK --scenario heat_spike --steps 6
 python -m scripts.simulator --crop GRAIN --scenario gas_spoilage --steps 8
 ```
 
-### 4. ESP32 Firmware v4
+### 4. Mobile App ("AgriGuard" - Expo Go)
+```powershell
+cd d:\AGRI_GUARD\mobile
+npx expo start
+```
+- Scan the QR code with **Expo Go** on your phone (must be on the same Wi-Fi as your PC).
+- If your router blocks LAN traffic, use: `npx expo start --tunnel`.
+- In the app's **Settings** tab, set **Backend Server URL** to `http://<YOUR_PC_IPv4>:8000` (or set `EXPO_PUBLIC_API_URL` in `mobile/.env`).
+
+### 5. ESP32 Firmware v4
 Open `firmware/ColdChain_Monitor/ColdChain_Monitor.ino` in Arduino IDE (`ESP32 Dev Module`), install libraries:
 - `U8g2` (>= 2.35), `DHT sensor library` (>= 1.4.6), `Adafruit Unified Sensor`, `ArduinoJson` (>= 7.0.0), `WebSockets` by Markus Sattler (>= 2.4.1).

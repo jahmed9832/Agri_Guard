@@ -1,0 +1,108 @@
+{
+  "app_name": "AgriGuard",
+  "tagline": "Smart Cold-Chain & Spoilage Monitor",
+  "tabs": {
+    "home": "Home",
+    "alerts": "Alerts",
+    "batches": "Batches",
+    "settings": "Settings"
+  },
+  "status": {
+    "fresh": "FRESH",
+    "watch": "WATCH",
+    "alert": "ALERT",
+    "critical": "CRITICAL",
+    "stabilizing": "Sensor stabilizing...",
+    "online": "Online",
+    "offline": "Offline",
+    "local_mode": "Local Mode",
+    "last_seen": "Last seen {{sec}}s ago"
+  },
+  "home": {
+    "summary_fresh": "{{n}} Fresh",
+    "summary_watch": "{{n}} Watch",
+    "summary_alert": "{{n}} Alert",
+    "add_device": "Add Device",
+    "no_devices": "No devices paired yet. Tap '+' to add your AgriGuard monitor.",
+    "time_left": "Time Left",
+    "risk": "Risk",
+    "temp": "Temp",
+    "hum": "Humidity",
+    "gas": "Gas"
+  },
+  "detail": {
+    "live": "Live",
+    "analysis": "Analysis",
+    "control": "Control",
+    "alerts": "Alerts",
+    "shelf_used": "Used {{pct}}%",
+    "why_decision": "Why this decision?",
+    "model_badge": "Model: {{model}}",
+    "synthetic_badge": "Synthetic Data",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "ack": "Acknowledge",
+    "resolve": "Resolve",
+    "time_in_range": "Time in Range",
+    "above_temp_max": "Above Temp Max",
+    "predicted_spoil": "Est. Remaining",
+    "loss_risk": "Loss Risk Score",
+    "export_csv": "Export CSV"
+  },
+  "control": {
+    "start_session": "New Storage Session",
+    "select_crop": "Select Crop / Commodity",
+    "target_days": "Target Storage Duration (Days)",
+    "check_safe_temp": "Check Safe Temperature",
+    "safe_temp_result": "Keep {{crop}} at <= {{temp}}°C to store safely for {{days}} days.",
+    "start_and_calib": "Start Session & Prompt Calibration",
+    "calib_prompt": "Hold BTN2 on the device for 1.5s to calibrate normal temperature & clean-air gas.",
+    "calibrate_now": "Calibrate (Fresh Air + Temp)",
+    "thresholds": "Edit Thresholds",
+    "apply_thresholds": "Save & Apply Thresholds",
+    "lock_buttons": "Lock Device Buttons",
+    "buzzer": "Buzzer Enabled",
+    "test_alarm": "Test Alarm",
+    "reboot": "Reboot Device",
+    "last_changed": "Last changed by: {{src}}",
+    "cmd_state": {
+      "queued": "Queued",
+      "sent": "Sent",
+      "acked": "Acked",
+      "failed": "Failed",
+      "expired": "Expired"
+    }
+  },
+  "onboarding": {
+    "welcome": "Welcome to AgriGuard",
+    "login": "Login",
+    "register": "Register",
+    "email": "Email",
+    "password": "Password",
+    "name": "Name",
+    "pair_title": "Pair Device",
+    "device_id": "Device ID (e.g. CC-A1B2C3)",
+    "scan_qr": "Scan QR Code",
+    "wifi_setup": "Wi-Fi & Backend Setup (Local AP)",
+    "wifi_hint": "Connect phone Wi-Fi to 'AgriGuard-XXXX' and send credentials below.",
+    "send_to_device": "Send to Device",
+    "claim_device": "Claim Device"
+  },
+  "batches": {
+    "title": "Storage Batches & Outcomes",
+    "mark_good": "Good",
+    "mark_spoiled": "Spoiled",
+    "mark_sold": "Sold Early"
+  },
+  "settings": {
+    "title": "Settings",
+    "language": "Language (বাংলা / English)",
+    "theme": "Dark Mode",
+    "backend_url": "Backend Server URL",
+    "local_mode": "Local-Direct Mode (Offline)",
+    "local_ip": "ESP32 Local IP",
+    "save": "Save",
+    "logout": "Logout",
+    "about_model": "About AI Model"
+  }
+}

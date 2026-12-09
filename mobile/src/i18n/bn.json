@@ -1,0 +1,108 @@
+{
+  "app_name": "এগ্রিগার্ড",
+  "tagline": "স্মার্ট কোল্ড-চেইন ও পচন রোধক মনিটর",
+  "tabs": {
+    "home": "হোম",
+    "alerts": "সতর্কতা",
+    "batches": "ব্যাচ",
+    "settings": "সেটিংস"
+  },
+  "status": {
+    "fresh": "তাজা",
+    "watch": "সতর্ক",
+    "alert": "ঝুঁকি",
+    "critical": "জরুরি",
+    "stabilizing": "সেন্সর স্থির হচ্ছে...",
+    "online": "অনলাইন",
+    "offline": "অফলাইন",
+    "local_mode": "লোকাল মোড",
+    "last_seen": "শেষ দেখা {{sec}} সে. আগে"
+  },
+  "home": {
+    "summary_fresh": "{{n}} তাজা",
+    "summary_watch": "{{n}} সতর্ক",
+    "summary_alert": "{{n}} ঝুঁকি",
+    "add_device": "ডিভাইস যোগ করুন",
+    "no_devices": "কোনো ডিভাইস যুক্ত নেই। '+' বাটনে চাপ দিয়ে ডিভাইস যোগ করুন।",
+    "time_left": "বাকি সময়",
+    "risk": "ঝুঁকি",
+    "temp": "তাপমাত্রা",
+    "hum": "আর্দ্রতা",
+    "gas": "গ্যাস"
+  },
+  "detail": {
+    "live": "লাইভ",
+    "analysis": "বিশ্লেষণ",
+    "control": "নিয়ন্ত্রণ",
+    "alerts": "সতর্কতা",
+    "shelf_used": "ব্যবহৃত {{pct}}%",
+    "why_decision": "কেন এই সিদ্ধান্ত?",
+    "model_badge": "মডেল: {{model}}",
+    "synthetic_badge": "সিনথেটিক ডেটা",
+    "mute": "মিউট",
+    "unmute": "আনমিউট",
+    "ack": "নিশ্চিত করুন",
+    "resolve": "সমাধান",
+    "time_in_range": "নিরাপদ সীমায় সময়",
+    "above_temp_max": "অতিরিক্ত তাপে সময়",
+    "predicted_spoil": "আনুমানিক বাকি সময়",
+    "loss_risk": "ক্ষতির ঝুঁকি স্কোর",
+    "export_csv": "CSV ডাউনলোড"
+  },
+  "control": {
+    "start_session": "নতুন স্টোরেজ সেশন",
+    "select_crop": "ফসল বা পণ্য নির্বাচন করুন",
+    "target_days": "কয়দিন সংরক্ষণ করতে চান (দিন)",
+    "check_safe_temp": "নিরাপদ তাপমাত্রা দেখুন",
+    "safe_temp_result": "{{crop}} {{days}} দিন ভালো রাখতে {{temp}}°C বা তার নিচে রাখুন।",
+    "start_and_calib": "সেশন শুরু করুন ও ক্যালিব্রেট প্রম্পট পাঠান",
+    "calib_prompt": "ডিভাইসের BTN2 বাটন ১.৫ সেকেন্ড চেপে বর্তমান তাপমাত্রা ও গ্যাস ক্যালিব্রেট করুন।",
+    "calibrate_now": "ক্যালিব্রেট (তাজা বাতাস + তাপমাত্রা)",
+    "thresholds": "সীমা পরিবর্তন করুন",
+    "apply_thresholds": "সীমা সেভ ও পাঠান",
+    "lock_buttons": "ডিভাইস বাটন লক",
+    "buzzer": "বাজার চালু/বন্ধ",
+    "test_alarm": "অ্যালার্ম টেস্ট",
+    "reboot": "রিবুট",
+    "last_changed": "সর্বশেষ পরিবর্তন: {{src}}",
+    "cmd_state": {
+      "queued": "অপেক্ষমান",
+      "sent": "পাঠানো হয়েছে",
+      "acked": "সফল",
+      "failed": "ব্যর্থ",
+      "expired": "মেয়াদ শেষ"
+    }
+  },
+  "onboarding": {
+    "welcome": "এগ্রিগার্ডে স্বাগতম",
+    "login": "লগইন",
+    "register": "রেজিস্টার",
+    "email": "ইমেইল",
+    "password": "পাসওয়ার্ড",
+    "name": "নাম",
+    "pair_title": "ডিভাইস যুক্ত করুন",
+    "device_id": "ডিভাইস আইডি (যেমন CC-A1B2C3)",
+    "scan_qr": "QR স্ক্যান করুন",
+    "wifi_setup": "Wi-Fi ও ব্যাকএন্ড সেটআপ (লোকাল AP)",
+    "wifi_hint": "ফোনের Wi-Fi থেকে 'AgriGuard-XXXX' এ যুক্ত হয়ে নিচের তথ্য দিন।",
+    "send_to_device": "ডিভাইসে পাঠান",
+    "claim_device": "ডিভাইস যুক্ত করুন"
+  },
+  "batches": {
+    "title": "সংরক্ষণ ব্যাচ ও ফলাফল",
+    "mark_good": "ভালো ছিল",
+    "mark_spoiled": "নষ্ট হয়েছে",
+    "mark_sold": "আগেই বিক্রি"
+  },
+  "settings": {
+    "title": "সেটিংস",
+    "language": "ভাষা (বাংলা / English)",
+    "theme": "ডার্ক মোড",
+    "backend_url": "সার্ভার URL",
+    "local_mode": "লোকাল-ডাইরেক্ট মোড (ইন্টারনেট ছাড়া)",
+    "local_ip": "ESP32 লোকাল IP",
+    "save": "সেভ করুন",
+    "logout": "লগআউট",
+    "about_model": "AI মডেল তথ্য"
+  }
+}
