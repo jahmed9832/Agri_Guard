@@ -279,6 +279,7 @@ uint8_t uiPage = 0;
 constexpr uint8_t TOTAL_PAGES = 2;
 unsigned long lastActivityMs = 0;
 bool toastActive = false; unsigned long toastUntil = 0;
+unsigned long logoSplashUntil = 0;
 char toastTitle[24] = "", toastSub[24] = "";
 bool beepActive = false; unsigned long beepUntil = 0;
 bool testActive = false; unsigned long testUntil = 0;
@@ -1078,27 +1079,53 @@ void drawBootCalibPrompt() {
   drawCentered(57, "BTN1: Skip to Monitor");
 }
 
+void drawLogoScreen() {
+  // Crisp vector shield + leaf centered at x=64
+  u8g2.setDrawColor(1);
+  u8g2.drawBox(48, 6, 32, 16);
+  u8g2.drawTriangle(48, 22, 80, 22, 64, 37);
+  // Inner leaf
+  u8g2.setDrawColor(0);
+  u8g2.drawDisc(64, 19, 8);
+  u8g2.drawTriangle(56, 19, 64, 10, 72, 19);
+  // Leaf vein
+  u8g2.setDrawColor(1);
+  u8g2.drawLine(58, 25, 69, 14);
+  // Brand name (no version)
+  u8g2.setFont(u8g2_font_7x13B_tf);
+  drawCentered(55, "Agri_Guard");
+}
+
+void showLogoSplash(unsigned long ms) {
+  logoSplashUntil = millis() + ms;
+}
+
 void renderUI() {
   if (screenSleep) return;
   if (toastActive && deadlineReached(toastUntil)) toastActive = false;
-  if (bootStage != STAGE_RUNNING && (millis() - bootStageMs) > 12000UL) {
+  if (bootStage != STAGE_RUNNING && logoSplashUntil == 0 && (millis() - bootStageMs) > 12000UL) {
     bootStage = STAGE_RUNNING;
   }
   u8g2.clearBuffer();
-  if (calActive) {
-    drawCalibration();
-  } else if (bootStage == STAGE_CROP_MENU) {
-    drawBootCropMenu();
-  } else if (bootStage == STAGE_CALIB_PROMPT) {
-    drawBootCalibPrompt();
-  } else if (currentAlert != ALERT_NONE && !alertDismissed) {
-    drawAlertScreen();
-  } else if (uiPage == 0) {
-    drawPageHome();
+  if (logoSplashUntil > 0 && !deadlineReached(logoSplashUntil)) {
+    drawLogoScreen();
   } else {
-    drawPageDetail();
+    logoSplashUntil = 0;
+    if (calActive) {
+      drawCalibration();
+    } else if (bootStage == STAGE_CROP_MENU) {
+      drawBootCropMenu();
+    } else if (bootStage == STAGE_CALIB_PROMPT) {
+      drawBootCalibPrompt();
+    } else if (currentAlert != ALERT_NONE && !alertDismissed) {
+      drawAlertScreen();
+    } else if (uiPage == 0) {
+      drawPageHome();
+    } else {
+      drawPageDetail();
+    }
+    if (toastActive) drawToast();
   }
-  if (toastActive) drawToast();
   u8g2.sendBuffer();
 }
 
@@ -1134,7 +1161,7 @@ void setProfile(uint8_t idx, CmdSrc src) {
   saveSettings();
   bootStage = STAGE_CALIB_PROMPT;
   bootStageMs = millis();
-  showToast("CROP SELECTED", profiles[idx].name);
+  showLogoSplash(1100);
   eventTag = "profile_change";
   pushNow = true;
 }
@@ -1924,7 +1951,10 @@ void onSysShort() {
   markActivity();
   screenSleep = !screenSleep;
   u8g2.setPowerSave(screenSleep ? 1 : 0);
-  if (!screenSleep) renderUI();
+  if (!screenSleep) {
+    showLogoSplash(1200);
+    renderUI();
+  }
 }
 
 void onSysLong() {
@@ -1984,17 +2014,11 @@ void setup() {
   u8g2.setFontMode(1);
   climateSensor->begin();
 
-  // Short non-blocking-style splash (<= 500 ms)
+  // Short logo splash (non-blocking feel, <= 450ms in setup + 1200ms in loop)
   digitalWrite(LED_GRN_PIN, HIGH);
   digitalWrite(BUZZER_PIN, HIGH); delay(60); digitalWrite(BUZZER_PIN, LOW);
   u8g2.clearBuffer();
-  u8g2.drawFrame(0, 0, 128, 64);
-  u8g2.setFont(u8g2_font_7x13B_tf);
-  drawCentered(26, "AGRIGUARD");
-  u8g2.setFont(u8g2_font_6x10_tf);
-  char bootInfo[30];
-  snprintf(bootInfo, sizeof(bootInfo), "%s  v%s", profiles[currentProfileIdx].code, FW_VERSION);
-  drawCentered(44, bootInfo);
+  drawLogoScreen();
   u8g2.sendBuffer();
 
   // Immediate first sensor read at boot
@@ -2017,6 +2041,7 @@ void setup() {
   markActivity();
   bootStage = STAGE_CROP_MENU;
   bootStageMs = millis();
+  showLogoSplash(1200);
   refreshStatusJson();
   renderUI();
 }
