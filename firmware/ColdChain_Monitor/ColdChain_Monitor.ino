@@ -229,6 +229,8 @@ uint16_t targetStorageDays = 0;
 uint8_t  currentProfileIdx = 0;
 float    consumedFrac      = 0.0f;
 float    batchSec          = 0.0f;
+uint32_t lastBatchEpoch    = 0;
+bool     offlineElapsedApplied = false;
 uint32_t cfgVersion        = 1;
 
 // live metrics
@@ -413,6 +415,11 @@ void saveBatch() {
   prefs.putFloat("consumed", consumedFrac);
   prefs.putFloat("batchSec", batchSec);
   prefs.putUChar("profile", currentProfileIdx);
+  time_t nowT = time(nullptr);
+  if (nowT > 1700000000) {
+    lastBatchEpoch = (uint32_t)nowT;
+    prefs.putUInt("lastTs", lastBatchEpoch);
+  }
   prefs.end();
 }
 
@@ -456,6 +463,7 @@ void loadAll() {
   if (currentProfileIdx >= MAX_PROFILES) currentProfileIdx = 0;
   consumedFrac      = constrain(prefs.getFloat("consumed", 0.0f), 0.0f, 1.0f);
   batchSec          = prefs.getFloat("batchSec", 0.0f);
+  lastBatchEpoch    = prefs.getUInt("lastTs", 0);
 
   strlcpy(cfg.deviceName, prefs.getString("devName", cfg.deviceName).c_str(), sizeof(cfg.deviceName));
   strlcpy(cfg.wifiSsid,   prefs.getString("ssid",    cfg.wifiSsid).c_str(),   sizeof(cfg.wifiSsid));
@@ -854,25 +862,32 @@ void drawWifiIcon(int x) {
 
 void drawHeader() {
   const Profile& p = profiles[currentProfileIdx];
-  char hdr[16];
+  char hdr[16], timeStr[8] = "--:--";
   if (targetStorageDays > 0) snprintf(hdr, sizeof(hdr), "%s %ud", p.code, (unsigned)targetStorageDays);
   else strlcpy(hdr, p.code, sizeof(hdr));
+
+  time_t nowT = time(nullptr);
+  if (nowT > 1700000000) {
+    struct tm tmNow;
+    localtime_r(&nowT, &tmNow);
+    snprintf(timeStr, sizeof(timeStr), "%02d:%02d", tmNow.tm_hour, tmNow.tm_min);
+  }
+
   u8g2.setDrawColor(1);
   u8g2.drawBox(0, 0, 128, 11);
   u8g2.setDrawColor(0);
   u8g2.setFont(u8g2_font_6x10_tf);
   u8g2.drawStr(2, 9, hdr);
-  drawWifiIcon(76);
-  if (wsCloudConnected || backendState == 1) u8g2.drawDisc(94, 5, 2);
-  else u8g2.drawCircle(94, 5, 2);
+  drawWifiIcon(60);
+  if (wsCloudConnected || backendState == 1) u8g2.drawDisc(77, 5, 2);
+  else u8g2.drawCircle(77, 5, 2);
   if (alarmMuted && currentAlert != ALERT_NONE) {
     u8g2.setFont(u8g2_font_5x7_tf);
-    u8g2.drawStr(102, 8, "M");
+    u8g2.drawStr(84, 8, "M");
   }
-  if (cfg.lockManual) {
-    u8g2.setFont(u8g2_font_5x7_tf);
-    u8g2.drawStr(116, 8, "L");
-  }
+  u8g2.setFont(u8g2_font_5x7_tf);
+  int tw = u8g2.getStrWidth(timeStr);
+  u8g2.drawStr(126 - tw, 8, timeStr);
   u8g2.setDrawColor(1);
 }
 
@@ -1825,7 +1840,7 @@ void initNetwork() {
   WiFi.softAP(apName, AP_PASSWORD);
   if (cfg.wifiSsid[0]) WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
 
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  configTime(21600, 0, "pool.ntp.org", "time.google.com"); // UTC+6 Bangladesh Standard Time
   if (MDNS.begin(deviceId)) MDNS.addService("http", "tcp", 80);
 
   const char* hdrs[] = { "X-Device-Key" };
@@ -2130,6 +2145,19 @@ void loop() {
       trend[trendCount++] = (uint8_t)(ratioNorm(lastRatio) * 100.0f);
     }
 
+    // Apply power-off elapsed time once NTP syncs
+    if (!offlineElapsedApplied) {
+      time_t nowT = time(nullptr);
+      if (nowT > 1700000000) {
+        offlineElapsedApplied = true;
+        if (lastBatchEpoch > 1700000000 && (uint32_t)nowT > lastBatchEpoch) {
+          uint32_t gapS = (uint32_t)nowT - lastBatchEpoch;
+          if (gapS < 86400UL * 30) shelfTick((float)gapS);
+        }
+        saveBatch();
+      }
+    }
+
     trackBaselineDrift();
     shelfTick(dtS);
     updateAlertState();
@@ -2139,7 +2167,7 @@ void loop() {
       screenSleep = true; u8g2.setPowerSave(1);
     }
 
-    if (halfSecCounter % 1200 == 0) saveBatch();
+    if (halfSecCounter % 120 == 0) saveBatch(); // persist real-time session every 60s
 
     refreshStatusJson();
     eventTag = "tick";

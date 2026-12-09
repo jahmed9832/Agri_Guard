@@ -44,8 +44,14 @@ export default function HomeScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [cmdBanner, setCmdBanner] = useState<string | null>(null);
+  const [nowStr, setNowStr] = useState(() => new Date().toLocaleString());
   const ingestTelemetry = useAppStore((s) => s.ingestTelemetry);
   const ingestDecision = useAppStore((s) => s.ingestDecision);
+
+  useEffect(() => {
+    const tmr = setInterval(() => setNowStr(new Date().toLocaleString()), 10000);
+    return () => clearInterval(tmr);
+  }, []);
 
   const loadDevices = async () => {
     setRefreshing(true);
@@ -182,7 +188,7 @@ export default function HomeScreen() {
             <View style={styles.connRow}>
               {wsConnected ? <Wifi size={12} color={Brand.fresh} /> : <WifiOff size={12} color={Brand.watch} />}
               <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 11 }} numberOfLines={1}>
-                {localMode ? t('status.local_mode') : wsConnected ? t('status.online') : t('status.offline')}
+                {localMode ? t('status.local_mode') : wsConnected ? t('status.online') : t('status.offline')} • {nowStr}
               </Text>
             </View>
           </View>
