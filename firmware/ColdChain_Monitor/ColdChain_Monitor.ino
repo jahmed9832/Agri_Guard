@@ -89,8 +89,8 @@ constexpr float NH3_B               = -2.473f;
 constexpr bool  USE_TH_COMPENSATION = true;
 
 // --- Quick-start & alert behaviour ---
-constexpr uint32_t PROVISIONAL_S      = 30;     // 0..30s: provisional fast-drop/crit gas mode
-constexpr uint32_t STABILIZE_S        = 300;    // 30s..5min: confidence ramps 0.5 -> 1.0
+constexpr uint32_t PROVISIONAL_S      = 10;     // 0..10s: provisional fast-drop gas mode
+constexpr uint32_t STABILIZE_S        = 30;     // 10..30s: confidence ramps 0.5 -> 1.0
 constexpr float    PROVISIONAL_DROP   = 0.25f;  // large drop from boot ratio triggers alert
 constexpr float    RATE_WARN_PER_MIN  = 0.12f;  // massive rapid gas drop only
 constexpr uint8_t  ESCALATE_S         = 1;      // fast 1-tick (0.5-1s) alert escalation
@@ -738,9 +738,10 @@ void updateAlertState() {
 }
 
 uint8_t computeLocalRiskPct() {
+  if (!validDht() && !validGas()) return 0;
   if (hasFreshCloudDecision()) return cloudDec.riskPct;
   const Profile& p = profiles[currentProfileIdx];
-  float r = consumedFrac * 40.0f + gasSpoilFrac() * 55.0f;
+  float r = consumedFrac * 40.0f + (validGas() ? gasSpoilFrac() * 55.0f : 0.0f);
   if (validDht()) {
     float effMax = !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
     float effMin = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;

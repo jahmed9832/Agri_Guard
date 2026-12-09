@@ -35,10 +35,8 @@ function AppShell() {
     (async () => {
       await hydrateToken();
       try {
-        if (!useAppStore.getState().token) {
-          const guest = await api.guestSession();
-          await setAuth(guest.access_token, guest.user_id, guest.name);
-        }
+        const guest = await api.guestSession();
+        await setAuth(guest.access_token, guest.user_id, guest.name);
         const list = await api.listDevices();
         if (mounted) setDevices(list);
       } catch {}

@@ -25,6 +25,11 @@ export function useRealtimeSocket() {
   const setWsConnected = useAppStore((s) => s.setWsConnected);
 
   const retryRef = useRef(1000);
+  const lastNotifyRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    Notifications.requestPermissionsAsync().catch(() => {});
+  }, []);
 
   useEffect(() => {
     let closed = false;
@@ -57,14 +62,20 @@ export function useRealtimeSocket() {
             ingestTelemetry(msg.device_id, msg.data);
           } else if (msg.type === 'decision' && msg.device_id) {
             ingestDecision(msg);
-            if (msg.level >= 2) {
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+            const now = Date.now();
+            const lastN = lastNotifyRef.current[msg.device_id] || 0;
+            if (msg.level >= 1 && now - lastN > 15000) {
+              lastNotifyRef.current[msg.device_id] = now;
+              Haptics.notificationAsync(
+                msg.level >= 2 ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Warning
+              ).catch(() => {});
               Notifications.scheduleNotificationAsync({
-                content: { title: `${msg.device_id}: ${msg.msg}`, body: msg.advice_en },
+                content: {
+                  title: `${msg.device_id}: ${msg.msg}`,
+                  body: msg.advice_bn || msg.advice_en,
+                },
                 trigger: null,
               }).catch(() => {});
-            } else if (msg.level === 1) {
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
             }
           } else if (msg.type === 'device_online' && msg.device_id) {
             setDeviceOnline(msg.device_id, Boolean(msg.online));

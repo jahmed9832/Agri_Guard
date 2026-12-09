@@ -9,8 +9,8 @@ import {
   StorageRecommendation,
 } from '../types/protocol';
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const { apiUrl, token } = useAppStore.getState();
+async function apiFetch<T>(path: string, init: RequestInit = {}, retryAuth = true): Promise<T> {
+  const { apiUrl, token, setAuth } = useAppStore.getState();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init.headers as Record<string, string> | undefined),
@@ -21,6 +21,16 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const timeoutId = setTimeout(() => controller.abort(), 15000);
   try {
     const res = await fetch(`${apiUrl}${path}`, { ...init, headers, signal: controller.signal });
+    if (res.status === 401 && retryAuth && !path.includes('/auth/')) {
+      clearTimeout(timeoutId);
+      // Auto-refresh guest session against current backend (e.g. after switching local -> Render)
+      const guestRes = await fetch(`${apiUrl}/api/v1/auth/guest`, { method: 'POST' });
+      if (guestRes.ok) {
+        const g = await guestRes.json();
+        await setAuth(g.access_token, g.user_id, g.name);
+        return apiFetch<T>(path, init, false);
+      }
+    }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       let msg = `HTTP ${res.status}`;

@@ -132,7 +132,7 @@ export default function HomeScreen() {
 
       <ScrollView
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadDevices} />}
-        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 20) + 76 }}
+        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 20) + 20 }}
       >
         {!primary ? (
           <View style={styles.empty}>
@@ -247,7 +247,7 @@ export default function HomeScreen() {
                   <Text style={[styles.actionTxt, { color: theme.text }]}>{pTel?.alert?.muted ? t('detail.unmute') : t('detail.mute')}</Text>
                 </Pressable>
                 <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => router.push('/onboarding')}>
-                  <Settings2 size={16} color={theme.text} />
+                  <Plus size={16} color={Brand.green} />
                   <Text style={[styles.actionTxt, { color: theme.text }]}>Connect / Wi-Fi</Text>
                 </Pressable>
               </View>
@@ -278,10 +278,6 @@ export default function HomeScreen() {
           </>
         )}
       </ScrollView>
-
-      <Pressable style={styles.fab} onPress={() => router.push('/onboarding')}>
-        <Plus color="#FFFFFF" size={28} />
-      </Pressable>
     </View>
   );
 }

@@ -1,0 +1,36 @@
+{
+  "name": "gbdt_spoilage",
+  "version": "test-synth",
+  "model_kind": "gbdt+q10",
+  "synthetic": true,
+  "features": [
+    "temp_c",
+    "hum_pct",
+    "ratio",
+    "drop_per_min",
+    "nh3_ppm",
+    "gas_confidence",
+    "consumed_frac",
+    "temp_excess",
+    "temp_chill",
+    "hum_excess",
+    "ratio_deficit",
+    "q10",
+    "shelf_ref_h",
+    "cat_vegetable",
+    "cat_fruit",
+    "cat_grain",
+    "cat_liquid",
+    "cat_fish"
+  ],
+  "metrics": {
+    "accuracy": 0.9896,
+    "macro_f1": 0.9876,
+    "remaining_h_mae": 8.958,
+    "remaining_h_rmse": 19.416,
+    "train_samples": 384,
+    "test_samples": 96
+  },
+  "created_at": "2026-12-09T18:16:18.757178+00:00",
+  "note": "Trained on Q10+threshold synthetic scenarios for pipeline validation only."
+}
