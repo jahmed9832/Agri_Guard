@@ -6,8 +6,9 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+from sklearn.compose import TransformedTargetRegressor
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
-from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error
+from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, root_mean_squared_error
 
 from ml.features import FEATURE_NAMES
 from ml.synth import SYNTH_CSV, generate_synthetic_dataset
@@ -29,7 +30,7 @@ def load_csv(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]
 
 def train_and_register(
     data_csv: Path = SYNTH_CSV,
-    version: str = "1.1.0-synth",
+    version: str = "1.2.0-synth",
     synthetic: bool = True,
 ) -> Path:
     if not data_csv.exists():
@@ -42,10 +43,11 @@ def train_and_register(
     split = int(0.8 * len(X))
     tr_idx, te_idx = idx[:split], idx[split:]
 
-    clf = GradientBoostingClassifier(n_estimators=120, max_depth=4, random_state=42)
+    clf = GradientBoostingClassifier(n_estimators=220, learning_rate=0.07, max_depth=4, subsample=0.85, random_state=42)
     clf.fit(X[tr_idx], y_cls[tr_idx])
 
-    reg = GradientBoostingRegressor(n_estimators=120, max_depth=4, random_state=42)
+    base_reg = GradientBoostingRegressor(n_estimators=260, learning_rate=0.06, max_depth=5, subsample=0.85, random_state=42)
+    reg = TransformedTargetRegressor(regressor=base_reg, func=np.log1p, inverse_func=np.expm1)
     reg.fit(X[tr_idx], y_reg[tr_idx])
 
     preds_cls = clf.predict(X[te_idx])
@@ -55,8 +57,9 @@ def train_and_register(
         "accuracy": round(float(accuracy_score(y_cls[te_idx], preds_cls)), 4),
         "macro_f1": round(float(f1_score(y_cls[te_idx], preds_cls, average="macro")), 4),
         "remaining_h_mae": round(float(mean_absolute_error(y_reg[te_idx], preds_reg)), 3),
-        "train_samples": int(len(tr_idx)),
-        "test_samples": int(len(te_idx)),
+        "remaining_h_rmse": round(float(root_mean_squared_error(y_reg[te_idx], preds_reg)), 3),
+        "train_samples": len(tr_idx),
+        "test_samples": len(te_idx),
     }
 
     out_dir = REGISTRY_ROOT / version

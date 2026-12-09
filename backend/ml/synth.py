@@ -14,7 +14,7 @@ from ml.features import FEATURE_NAMES, build_feature_row
 SYNTH_CSV = Path(__file__).resolve().parent / "synthetic_samples.csv"
 
 
-def generate_synthetic_dataset(samples_per_crop: int = 1200, seed: int = 42, out_path: Path = SYNTH_CSV) -> Path:
+def generate_synthetic_dataset(samples_per_crop: int = 2000, seed: int = 42, out_path: Path = SYNTH_CSV) -> Path:
     rng = np.random.default_rng(seed)
     rows: list[list] = []
 

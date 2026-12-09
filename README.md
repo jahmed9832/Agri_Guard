@@ -77,14 +77,14 @@ flowchart LR
 - **Alert Lifecycle & Command Queue:** Hysteresis + cooldown (`15 s`) + deduplication, plus `queued -> sent -> acked | failed | expired` command tracking.
 - **Research Endpoints:** `GET /api/v1/model/benchmark` and `GET /api/v1/research/dataset.csv`.
 
-### C. Evaluation Metrics (Baseline vs. Proposed — `1.1.0-synth`)
-Evaluated on `4,800` synthetic multi-crop samples (`1,200` per crop, 80/20 split, clearly marked `synthetic: true` in [metadata.json](backend/ml/registry/gbdt_spoilage/1.1.0-synth/metadata.json) & [MODEL_CARD.md](backend/ml/MODEL_CARD.md)):
+### C. Evaluation Metrics (Baseline vs. Proposed — `1.2.0-synth`)
+Evaluated on `8,000` synthetic multi-crop samples (`2,000` per crop, 80/20 split, clearly marked `synthetic: true` in [metadata.json](backend/ml/registry/gbdt_spoilage/1.2.0-synth/metadata.json) & [MODEL_CARD.md](backend/ml/MODEL_CARD.md)):
 
 | Model | Accuracy | Macro-F1 | False Alarm Rate | MAE (h) | RMSE (h) | $R^2$ |
 |---|---:|---:|---:|---:|---:|---:|
-| **Baseline (Arrhenius Temp-Only)** | `64.38%` | `0.6321` | `0.0000` | `26.823` | `76.918` | `0.9324` |
-| **Random Forest Fusion** | `99.79%` | `0.9978` | `0.0058` | `10.688` | `33.366` | `0.9873` |
-| **Proposed GBDT Multi-Sensor Fusion** | **`99.90%`** | **`0.9992`** | **`0.0000`** | **`11.110`** | **`25.927`** | **`0.9923`** |
+| **Baseline (Arrhenius Temp-Only)** | `64.19%` | `0.6277` | `0.0000` | `26.232` | `72.425` | `0.9277` |
+| **Random Forest Fusion** | `99.94%` | `0.9995` | `0.0000` | `8.982` | `27.582` | `0.9895` |
+| **Proposed GBDT Multi-Sensor Fusion** | **`99.88%`** | **`0.9990`** | **`0.0000`** | **`5.224`** | **`15.205`** | **`0.9968`** |
 
 ### D. Mobile App ([mobile/](mobile/))
 - **Custom SVG Logo & Animated Splash Screen** with zero-login guest auto-connect (`/api/v1/auth/guest`).

@@ -8,7 +8,7 @@ import numpy as np
 from app.config import settings
 from app.decision.anomaly import detect_anomalies
 from app.decision.baseline import compute_baseline_decision
-from app.schemas import DecisionOut, ReasonOut, TelemetryIn
+from app.schemas import DecisionOut, TelemetryIn
 
 REGISTRY_DIR = Path(__file__).resolve().parents[2] / "ml" / "registry"
 
@@ -137,7 +137,6 @@ class Predictor:
         try:
             feats = np.array([extract_feature_vector(telemetry)], dtype=float)
             probs = self.clf.predict_proba(feats)[0]
-            ml_level = int(np.argmax(probs))
             ml_risk = float(np.clip(probs[1] * 0.5 + (probs[2] if len(probs) > 2 else 0.0), 0.0, 1.0))
             ml_rem_h = float(max(0.0, self.reg.predict(feats)[0]))
 
