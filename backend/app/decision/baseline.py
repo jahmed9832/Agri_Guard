@@ -147,7 +147,7 @@ def compute_baseline_decision(
     else:
         level = 0
 
-    risk = min(1.0, max([r.weight for r in reasons], default=0.05) if level > 0 else max(0.02, consumed * 0.4 + gas_frac * 0.5))
+    risk = min(1.0, max([r.weight for r in reasons], default=0.05) if level > 0 else max(0.02, min(0.25, consumed * 0.3 + gas_frac * 0.2)))
 
     top_code = "ALL_GOOD"
     for priority in ("GAS_CRIT", "SHELF_CRIT", "GAS_WARN", "GAS_RISING_FAST", "TEMP_HIGH", "TEMP_LOW", "HUMIDITY_HIGH", "SHELF_WARN", "DHT_ERROR"):

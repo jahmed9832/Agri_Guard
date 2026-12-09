@@ -141,16 +141,8 @@ class Predictor:
             ml_risk = float(np.clip(probs[1] * 0.5 + (probs[2] if len(probs) > 2 else 0.0), 0.0, 1.0))
             ml_rem_h = float(max(0.0, self.reg.predict(feats)[0]))
 
-            # Safety merge: never lower a baseline CRIT
-            final_level = base.level
-            if base.level == 2:
-                final_level = 2
-            elif ml_level > base.level:
-                final_level = ml_level
-                base.reasons.append(ReasonOut(code="ML_RISK_ELEVATED", weight=round(ml_risk, 2), detail=f"ML risk={ml_risk:.2f}"))
-
-            base.level = final_level
-            base.risk = round(max(base.risk, ml_risk), 3)
+            # ML provides risk score & remaining_h analysis; never triggers false hardware alerts when baseline is SAFE
+            base.risk = round(max(base.risk, ml_risk) if base.level > 0 else min(0.25, ml_risk * 0.4), 3)
             base.remaining_h = round(0.5 * base.remaining_h + 0.5 * ml_rem_h, 2)
             base.model = self.model_name
             base.model_kind = self.model_kind

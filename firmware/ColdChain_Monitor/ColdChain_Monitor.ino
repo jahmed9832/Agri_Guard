@@ -92,7 +92,7 @@ constexpr bool  USE_TH_COMPENSATION = true;
 constexpr uint32_t PROVISIONAL_S      = 30;     // 0..30s: provisional fast-drop/crit gas mode
 constexpr uint32_t STABILIZE_S        = 300;    // 30s..5min: confidence ramps 0.5 -> 1.0
 constexpr float    PROVISIONAL_DROP   = 0.25f;  // large drop from boot ratio triggers alert
-constexpr float    RATE_WARN_PER_MIN  = 0.08f;
+constexpr float    RATE_WARN_PER_MIN  = 0.12f;  // massive rapid gas drop only
 constexpr uint8_t  ESCALATE_S         = 1;      // fast 1-tick (0.5-1s) alert escalation
 constexpr uint8_t  CLEAR_S            = 2;      // fast 2-tick recovery when gas/heat clears
 constexpr uint8_t  CAL_STEPS          = 20;
@@ -222,7 +222,7 @@ const char* bootReasonStr = "POWERON";
 // persistent
 float    rsCleanAir        = 125.47f;
 float    tempBase          = NAN;     // calibrated normal temperature (NAN = use crop tempMax/tempMin)
-float    tempBandC         = 3.0f;    // allowed +/- deg C around tempBase when calibrated
+float    tempBandC         = 4.0f;    // allowed +/- deg C around tempBase when calibrated
 bool     storageModeActive = false;
 bool     sessionCalibrated = false;
 uint16_t targetStorageDays = 0;
@@ -257,6 +257,10 @@ constexpr int TREND_N = 64;
 uint8_t trend[TREND_N];
 int trendCount = 0;
 
+enum BootStage : uint8_t { STAGE_CROP_MENU = 0, STAGE_CALIB_PROMPT = 1, STAGE_RUNNING = 2 };
+BootStage bootStage = STAGE_CROP_MENU;
+unsigned long bootStageMs = 0;
+
 // alert & cloud decision state
 AlertLevel localAlert = ALERT_NONE;
 AlertLevel currentAlert = ALERT_NONE;
@@ -265,6 +269,7 @@ CloudDecision cloudDec;
 bool alarmMuted = false;
 bool alertDismissed = false;
 unsigned long muteSinceMs = 0;
+unsigned long alertStartedMs = 0;
 uint8_t escCnt = 0, clearCnt = 0;
 const char* eventTag = "boot";
 
@@ -686,24 +691,19 @@ bool hasFreshCloudDecision() {
 void syncEffectiveAlert(AlertLevel newLocal) {
   AlertLevel oldEffective = currentAlert;
   localAlert = newLocal;
-
-  AlertLevel merged = localAlert;
-  if (hasFreshCloudDecision()) {
-    AlertLevel cLvl = (AlertLevel)constrain((int)cloudDec.level, 0, 2);
-    if (localAlert == ALERT_CRIT) merged = ALERT_CRIT; // cloud never lowers local CRIT
-    else if (cLvl > merged) merged = cLvl;
-  }
-  currentAlert = merged;
+  // Hardware alert strictly follows real local sensor changes (cloud only provides analysis/shelf-life text)
+  currentAlert = localAlert;
 
   if (currentAlert > oldEffective) {
     alertDismissed = false;
+    alertStartedMs = millis();
     if (currentAlert == ALERT_CRIT) alarmMuted = false;
     if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
     eventTag = "alert_escalate";
     pushNow = true;
   } else if (currentAlert < oldEffective) {
     eventTag = (currentAlert == ALERT_NONE) ? "alert_clear" : "alert_reduce";
-    if (currentAlert == ALERT_NONE) { alarmMuted = false; alertDismissed = false; }
+    if (currentAlert == ALERT_NONE) { alarmMuted = false; alertDismissed = false; alertStartedMs = 0; }
     pushNow = true;
   }
 }
@@ -722,6 +722,12 @@ void updateAlertState() {
     escCnt = clearCnt = 0;
   }
   syncEffectiveAlert(nextLocal);
+
+  // Auto-stop buzzer & alert screen after 5 seconds max
+  if (currentAlert != ALERT_NONE && alertStartedMs > 0 && (millis() - alertStartedMs) >= 5000UL) {
+    alarmMuted = true;
+    alertDismissed = true;
+  }
 
   if (alarmMuted && cfg.autoUnmuteMin > 0 &&
       (millis() - muteSinceMs) > (unsigned long)cfg.autoUnmuteMin * 60000UL) {
@@ -876,22 +882,23 @@ void drawPageHome() {
   const Profile& p = profiles[currentProfileIdx];
   drawHeader();
 
-  // State word + Risk Score
+  // State word + Risk Score (cleanly separated from remaining time)
   uint8_t riskPct = computeLocalRiskPct();
-  char stateBuf[18];
-  if (currentAlert == ALERT_CRIT) snprintf(stateBuf, sizeof(stateBuf), "CRIT R:%u%%", (unsigned)riskPct);
-  else if (currentAlert == ALERT_WARN) snprintf(stateBuf, sizeof(stateBuf), "WARN R:%u%%", (unsigned)riskPct);
-  else if (gasConfidence < 0.80f) snprintf(stateBuf, sizeof(stateBuf), "STAB R:%u%%", (unsigned)riskPct);
-  else snprintf(stateBuf, sizeof(stateBuf), "SAFE R:%u%%", (unsigned)riskPct);
+  char stateBuf[16];
+  if (currentAlert == ALERT_CRIT) snprintf(stateBuf, sizeof(stateBuf), "CRIT %u%%", (unsigned)riskPct);
+  else if (currentAlert == ALERT_WARN) snprintf(stateBuf, sizeof(stateBuf), "WARN %u%%", (unsigned)riskPct);
+  else if (gasConfidence < 0.80f) snprintf(stateBuf, sizeof(stateBuf), "STAB %u%%", (unsigned)riskPct);
+  else snprintf(stateBuf, sizeof(stateBuf), "SAFE %u%%", (unsigned)riskPct);
 
   u8g2.setFont(u8g2_font_6x10_tf);
+  int sw = u8g2.getStrWidth(stateBuf) + 4;
   if (currentAlert == ALERT_CRIT && ((millis() / 250) % 2 == 0)) {
-    u8g2.drawBox(2, 13, 68, 11);
+    u8g2.drawBox(2, 13, sw, 11);
     u8g2.setDrawColor(0);
     u8g2.drawStr(4, 22, stateBuf);
     u8g2.setDrawColor(1);
   } else if (currentAlert == ALERT_WARN) {
-    u8g2.drawBox(2, 13, 68, 11);
+    u8g2.drawBox(2, 13, sw, 11);
     u8g2.setDrawColor(0);
     u8g2.drawStr(4, 22, stateBuf);
     u8g2.setDrawColor(1);
@@ -899,12 +906,12 @@ void drawPageHome() {
     u8g2.drawStr(2, 22, stateBuf);
   }
 
-  // Big remaining time
+  // Remaining time (7x13B fits cleanly without overlapping stateBuf)
   char dur[14];
   fmtDuration(remainingH, dur, sizeof(dur));
-  u8g2.setFont(u8g2_font_helvB12_tf);
+  u8g2.setFont(u8g2_font_7x13B_tf);
   int w = u8g2.getStrWidth(dur);
-  u8g2.drawStr(126 - w, 24, dur);
+  u8g2.drawStr(126 - w, 23, dur);
 
   // Row of 3 mini metrics (inverted only if out of range)
   bool ok = validDht();
@@ -1043,12 +1050,51 @@ void drawToast() {
   drawCentered(44, toastSub);
 }
 
+void drawBootCropMenu() {
+  u8g2.setFont(u8g2_font_6x10_tf);
+  u8g2.drawBox(0, 0, 128, 12);
+  u8g2.setDrawColor(0);
+  drawCentered(9, "SELECT CROP TYPE");
+  u8g2.setDrawColor(1);
+  for (uint8_t i = 0; i < MAX_PROFILES; i++) {
+    int y = 23 + i * 10;
+    if (i == currentProfileIdx) {
+      u8g2.drawBox(4, y - 8, 120, 10);
+      u8g2.setDrawColor(0);
+      u8g2.drawStr(8, y, profiles[i].name);
+      u8g2.drawStr(100, y, "OK>");
+      u8g2.setDrawColor(1);
+    } else {
+      u8g2.drawStr(8, y, profiles[i].name);
+    }
+  }
+}
+
+void drawBootCalibPrompt() {
+  u8g2.setFont(u8g2_font_6x10_tf);
+  u8g2.drawBox(0, 0, 128, 12);
+  u8g2.setDrawColor(0);
+  drawCentered(9, profiles[currentProfileIdx].name);
+  u8g2.setDrawColor(1);
+  drawCentered(27, "CALIBRATE ROOM T&GAS");
+  drawCentered(41, "Hold BTN2 (1.5s)");
+  u8g2.setFont(u8g2_font_5x7_tf);
+  drawCentered(57, "BTN1: Skip to Monitor");
+}
+
 void renderUI() {
   if (screenSleep) return;
   if (toastActive && deadlineReached(toastUntil)) toastActive = false;
+  if (bootStage != STAGE_RUNNING && (millis() - bootStageMs) > 12000UL) {
+    bootStage = STAGE_RUNNING;
+  }
   u8g2.clearBuffer();
   if (calActive) {
     drawCalibration();
+  } else if (bootStage == STAGE_CROP_MENU) {
+    drawBootCropMenu();
+  } else if (bootStage == STAGE_CALIB_PROMPT) {
+    drawBootCalibPrompt();
   } else if (currentAlert != ALERT_NONE && !alertDismissed) {
     drawAlertScreen();
   } else if (uiPage == 0) {
@@ -1096,6 +1142,7 @@ void setProfile(uint8_t idx, CmdSrc src) {
 
 void startCalibration(CmdSrc src) {
   if (calActive) return;
+  bootStage = STAGE_RUNNING;
   lastCtrlSrc = src;
   calActive = true; calStep = 0; calSum = 0; calNextMs = millis();
   alarmMuted = false;
@@ -1778,10 +1825,21 @@ bool wakeConsumed() {
   return false;
 }
 
-// BTN1 (GPIO 25): Short = Page / Dismiss Alert | Long = Select Next Crop
+// BTN1 (GPIO 25): Short = Page / Dismiss Alert / Menu Next | Long = Select Crop
 void onNavShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
+  if (bootStage == STAGE_CROP_MENU) {
+    currentProfileIdx = (currentProfileIdx + 1) % MAX_PROFILES;
+    bootStageMs = millis();
+    renderUI();
+    return;
+  }
+  if (bootStage == STAGE_CALIB_PROMPT) {
+    bootStage = STAGE_RUNNING;
+    renderUI();
+    return;
+  }
   if (currentAlert != ALERT_NONE && !alertDismissed) {
     alertDismissed = true;
     uiPage = 0;
@@ -1795,16 +1853,30 @@ void onNavShort() {
 void onNavLong() {
   startBeep(120);
   if (wakeConsumed()) { renderUI(); return; }
+  if (bootStage == STAGE_CROP_MENU) {
+    bootStage = STAGE_CALIB_PROMPT;
+    bootStageMs = millis();
+    saveBatch();
+    renderUI();
+    return;
+  }
   if (cfg.lockManual) { showToast("LOCKED BY APP", "Change crop in app"); renderUI(); return; }
   setProfile((currentProfileIdx + 1) % MAX_PROFILES, SRC_MANUAL);
   publishNow();
   renderUI();
 }
 
-// BTN2 (GPIO 26): Short = Mute / Unmute | Long = Calibrate (Temp + Gas)
+// BTN2 (GPIO 26): Short = Confirm Crop / Mute | Long = Calibrate (Temp + Gas)
 void onActShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
+  if (bootStage == STAGE_CROP_MENU) {
+    bootStage = STAGE_CALIB_PROMPT;
+    bootStageMs = millis();
+    saveBatch();
+    renderUI();
+    return;
+  }
   lastCtrlSrc = SRC_MANUAL;
   if (currentAlert == ALERT_NONE) {
     showToast("NO ACTIVE ALARM", "Nothing to mute");
@@ -1919,6 +1991,8 @@ void setup() {
 
   resetSessionPeaks();
   markActivity();
+  bootStage = STAGE_CROP_MENU;
+  bootStageMs = millis();
   refreshStatusJson();
   renderUI();
 }
