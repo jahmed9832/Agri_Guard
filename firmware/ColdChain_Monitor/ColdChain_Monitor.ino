@@ -295,9 +295,11 @@ unsigned long bootMs = 0;
 String statusJson = "{}";
 String pendingCmd = "";
 String cloudOutJson = "";
+String ackOutJson = "";
 SemaphoreHandle_t jsonMutex;
 volatile bool pendingFlag = false;
 volatile bool cloudOutFlag = false;
+volatile bool ackOutFlag = false;
 volatile bool pushNow = false;
 volatile uint8_t backendState = 0;   // 0=off, 1=ok, 2=error
 volatile int lastHttpCode = 0;
@@ -1432,7 +1434,10 @@ void sendCloudAck(const char* cmdId, bool ok, const char* errStr) {
   d["cfg_version"] = cfgVersion;
   String s;
   serializeJson(d, s);
-  queueCloudSend(s);
+  xSemaphoreTake(jsonMutex, portMAX_DELAY);
+  ackOutJson = s;
+  ackOutFlag = true;
+  xSemaphoreGive(jsonMutex);
 }
 
 String processBody(const String& body, CmdSrc src, bool trusted, const char* hdrKey, bool* authFail = nullptr) {
@@ -1697,6 +1702,7 @@ void wsClientEvent(WStype_t type, uint8_t* payload, size_t length) {
     case WStype_CONNECTED:
       wsCloudConnected = true;
       backendState = 1;
+      pushNow = true;
       break;
     case WStype_DISCONNECTED:
       wsCloudConnected = false;
@@ -1774,6 +1780,16 @@ void netTask(void*) {
     // Run Cloud WebSocket on Core 0 so TLS never blocks buttons on Core 1
     if (!cloudWsStarted) startCloudWs();
     wsClient.loop();
+
+    if (ackOutFlag) {
+      String ackOut;
+      xSemaphoreTake(jsonMutex, portMAX_DELAY);
+      ackOut = ackOutJson;
+      ackOutJson = "";
+      ackOutFlag = false;
+      xSemaphoreGive(jsonMutex);
+      if (wsCloudConnected && ackOut.length() > 0) wsClient.sendTXT(ackOut);
+    }
 
     if (cloudOutFlag) {
       String out;

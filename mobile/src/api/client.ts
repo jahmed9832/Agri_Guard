@@ -147,12 +147,41 @@ export const api = {
 
   // Local-direct mode (ESP32 AP 192.168.4.1 or LAN IP)
   localSendCmd: async (ip: string, key: string, cmdObj: Record<string, any>) => {
-    const res = await fetch(`http://${ip}/api/cmd`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Device-Key': key },
-      body: JSON.stringify(cmdObj),
-    });
-    if (!res.ok) throw new Error(`Local HTTP ${res.status}`);
-    return res.json();
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch(`http://${ip}/api/cmd`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Device-Key': key },
+        body: JSON.stringify(cmdObj),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Local HTTP ${res.status}`);
+      return res.json();
+    } finally {
+      clearTimeout(tid);
+    }
+  },
+
+  // Smart Wi-Fi provisioning: tries Local AP (192.168.4.1 / localIp) first, then Cloud backend
+  sendWifiToDevice: async (
+    deviceId: string,
+    ssid: string,
+    pass: string,
+    backendUrl: string,
+    localIp = '192.168.4.1',
+    key = 'agriguard_V1.0'
+  ): Promise<'local' | 'cloud'> => {
+    const cleanSsid = ssid.trim();
+    if (!cleanSsid) throw new Error('Wi-Fi SSID দিন');
+    try {
+      await api.localSendCmd(localIp, key, { cmd: 'set_wifi', ssid: cleanSsid, pass });
+      await api.localSendCmd(localIp, key, { cmd: 'set_backend', url: backendUrl, interval: 2 }).catch(() => {});
+      return 'local';
+    } catch {
+      await api.sendCommand(deviceId, 'set_wifi', { ssid: cleanSsid, pass });
+      await api.sendCommand(deviceId, 'set_backend', { url: backendUrl, interval: 2 }).catch(() => {});
+      return 'cloud';
+    }
   },
 };

@@ -7,7 +7,7 @@ import { api } from '../src/api/client';
 import { CriticalAlertOverlay } from '../src/components/CriticalAlertOverlay';
 import { SplashScreen } from '../src/components/SplashScreen';
 import i18n from '../src/i18n';
-import { useAppStore } from '../src/store/useAppStore';
+import { DEFAULT_DEVICE_ID, useAppStore } from '../src/store/useAppStore';
 import { DarkTheme, LightTheme } from '../src/theme/tokens';
 import { useRealtimeSocket } from '../src/ws/useRealtimeSocket';
 
@@ -37,7 +37,11 @@ function AppShell() {
       try {
         const guest = await api.guestSession();
         await setAuth(guest.access_token, guest.user_id, guest.name);
-        const list = await api.listDevices();
+        let list = await api.listDevices();
+        if (!list.some((d) => d.id === DEFAULT_DEVICE_ID)) {
+          await api.claimDevice(DEFAULT_DEVICE_ID, 'AgriGuard').catch(() => {});
+          list = await api.listDevices();
+        }
         if (mounted) setDevices(list);
       } catch {}
     })();

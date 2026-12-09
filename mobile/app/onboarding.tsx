@@ -2,10 +2,10 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '../src/api/client';
-import { useAppStore } from '../src/store/useAppStore';
+import { DEFAULT_DEVICE_ID, useAppStore } from '../src/store/useAppStore';
 import { Brand, DarkTheme, LightTheme } from '../src/theme/tokens';
 
 export default function ConnectDeviceScreen() {
@@ -20,8 +20,8 @@ export default function ConnectDeviceScreen() {
   const apiUrl = useAppStore((s) => s.apiUrl);
   const deviceKey = useAppStore((s) => s.deviceKey);
 
-  const [deviceId, setDeviceId] = useState('CC-');
-  const [deviceName, setDeviceName] = useState('AgriGuard-01');
+  const [deviceId, setDeviceId] = useState(DEFAULT_DEVICE_ID);
+  const [deviceName, setDeviceName] = useState('AgriGuard');
   const [scanning, setScanning] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -52,13 +52,37 @@ export default function ConnectDeviceScreen() {
   };
 
   const handleSendLocalWifi = async () => {
+    if (!wifiSsid.trim()) {
+      Alert.alert('Wi-Fi SSID প্রয়োজন', 'অনুগ্রহ করে আপনার Wi-Fi-এর নাম (SSID) লিখুন।');
+      return;
+    }
     setBusy(true);
     try {
-      await api.localSendCmd('192.168.4.1', deviceKey, { cmd: 'set_wifi', ssid: wifiSsid.trim(), pass: wifiPass });
-      await api.localSendCmd('192.168.4.1', deviceKey, { cmd: 'set_backend', url: apiUrl, interval: 2 });
-      Alert.alert('Sent', 'Wi-Fi & Backend URL saved to ESP32.');
+      await ensureSession().catch(() => {});
+      const via = await api.sendWifiToDevice(
+        deviceId.trim() || DEFAULT_DEVICE_ID,
+        wifiSsid.trim(),
+        wifiPass,
+        apiUrl,
+        '192.168.4.1',
+        deviceKey
+      );
+      if (via === 'local') {
+        Alert.alert(
+          'Wi-Fi সেভ হয়েছে ✓',
+          `ESP32 সরাসরি "${wifiSsid.trim()}"-এ কানেক্ট হচ্ছে এবং Render ব্যাকএন্ডে রিয়েল-টাইম ডেটা পাঠাবে। এখন আপনার ফোন সাধারণ Wi-Fi বা মোবাইল ডেটায় ফিরিয়ে আনতে পারেন।`
+        );
+      } else {
+        Alert.alert(
+          'Cloud-এ পাঠানো হয়েছে ✓',
+          `ESP32 (${deviceId.trim() || DEFAULT_DEVICE_ID}) অনলাইন থাকলে সাথে সাথে "${wifiSsid.trim()}"-এ সুইচ করবে। ডিভাইসটি অফলাইন থাকলে ফোনের Wi-Fi আগে "AgriGuard-XXXX" (pass: agriguard123) হটস্পটে কানেক্ট করে আবার চাপুন।`
+        );
+      }
     } catch (e: any) {
-      Alert.alert('AP Error', `${e.message}. Connect phone Wi-Fi to AgriGuard-XXXX first.`);
+      Alert.alert(
+        'Connect ব্যর্থ',
+        `${e.message}\n\nটিপস: ESP32-এ প্রথমবার Wi-Fi সেট করতে ফোনের Wi-Fi আগে "AgriGuard-XXXX" (পাসওয়ার্ড: agriguard123) হটস্পটে কানেক্ট করে এখানে Connect চাপুন।`
+      );
     }
     setBusy(false);
   };
@@ -66,10 +90,16 @@ export default function ConnectDeviceScreen() {
   const inputStyle = [styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }];
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: theme.bg }}
-      contentContainerStyle={{ padding: 16, paddingBottom: Math.max(insets.bottom, 20) + 16 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
     >
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.bg }}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 16, paddingBottom: Math.max(insets.bottom, 24) + 32 }}
+      >
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <Text style={[styles.h2, { color: theme.text }]}>{t('onboarding.pair_title')}</Text>
         <TextInput
@@ -127,7 +157,8 @@ export default function ConnectDeviceScreen() {
           <Text style={styles.btnTxt}>{t('onboarding.send_to_device')}</Text>
         </Pressable>
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

@@ -5,6 +5,8 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -156,7 +158,11 @@ export default function DeviceDetailScreen() {
   const gasSeries = series.length > 1 ? series.map((r) => r.ratio ?? 1) : liveHist.map((p) => p.ratio);
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.bg }}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: theme.bg }}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
+    >
       {/* Sub-tabs */}
       <View style={[styles.tabBar, { backgroundColor: theme.card, borderColor: theme.border }]}>
         {(['live', 'analysis', 'control', 'alerts'] as TabKey[]).map((k) => (
@@ -172,7 +178,10 @@ export default function DeviceDetailScreen() {
         ))}
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 24) + 20 }}>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 24) + 32 }}
+      >
         {tab === 'live' && (
           <>
             <View style={[styles.card, styles.heroRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -453,9 +462,30 @@ export default function DeviceDetailScreen() {
               />
               <Pressable
                 style={styles.btn}
-                onPress={() => {
-                  if (!newWifiSsid.trim()) return;
-                  sendCmd('set_wifi', { ssid: newWifiSsid.trim(), pass: newWifiPass });
+                onPress={async () => {
+                  if (!newWifiSsid.trim()) {
+                    Alert.alert('Wi-Fi SSID প্রয়োজন', 'অনুগ্রহ করে Wi-Fi-এর নাম লিখুন।');
+                    return;
+                  }
+                  try {
+                    const via = await api.sendWifiToDevice(
+                      deviceId,
+                      newWifiSsid.trim(),
+                      newWifiPass,
+                      newBackendUrl.trim() || useAppStore.getState().apiUrl,
+                      localIp,
+                      deviceKey
+                    );
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                    Alert.alert(
+                      'Wi-Fi আপডেট হয়েছে ✓',
+                      via === 'local'
+                        ? `সরাসরি ESP32-এ "${newWifiSsid.trim()}" সেভ হয়েছে।`
+                        : `Cloud-এ "${newWifiSsid.trim()}" কমান্ড পাঠানো হয়েছে।`
+                    );
+                  } catch (e: any) {
+                    Alert.alert('Wi-Fi Update Failed', e.message);
+                  }
                 }}
               >
                 <Text style={styles.btnTxt}>Update Device Wi-Fi</Text>
@@ -515,7 +545,7 @@ export default function DeviceDetailScreen() {
           </>
         )}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

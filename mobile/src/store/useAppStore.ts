@@ -12,6 +12,17 @@ import {
 } from '../types/protocol';
 
 const DEFAULT_API_URL = process.env.EXPO_PUBLIC_API_URL || 'https://agriguard-api-g7aq.onrender.com';
+export const DEFAULT_DEVICE_ID = 'CC-20FB3F';
+
+export const DEFAULT_DEVICE: DeviceSummary = {
+  id: DEFAULT_DEVICE_ID,
+  name: 'AgriGuard',
+  fw: '4.0.0',
+  online: false,
+  last_seen: null,
+  cfg_version: 1,
+  active_profile_idx: 0,
+};
 
 export interface CriticalAlertModalData {
   deviceId: string;
@@ -76,7 +87,7 @@ export const useAppStore = create<AppState>()(
       deviceKey: 'agriguard_V1.0',
       wsConnected: false,
 
-      devices: [],
+      devices: [DEFAULT_DEVICE],
       telemetryByDevice: {},
       decisionByDevice: {},
       lastSeenByDevice: {},
@@ -111,7 +122,8 @@ export const useAppStore = create<AppState>()(
         set((s) => ({ localMode, localIp: ip ? ip.trim() : s.localIp })),
       setDeviceKey: (deviceKey) => set({ deviceKey }),
       setWsConnected: (wsConnected) => set({ wsConnected }),
-      setDevices: (devices) => set({ devices }),
+      setDevices: (devices) =>
+        set({ devices: devices.length > 0 ? devices : [DEFAULT_DEVICE] }),
 
       ingestTelemetry: (deviceId, data) =>
         set((s) => {

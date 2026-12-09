@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '../../src/api/client';
 import { useAppStore } from '../../src/store/useAppStore';
 import { Brand, DarkTheme, LightTheme } from '../../src/theme/tokens';
 
 export default function SettingsScreen() {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const darkMode = useAppStore((s) => s.darkMode);
   const setDarkMode = useAppStore((s) => s.setDarkMode);
   const theme = darkMode ? DarkTheme : LightTheme;
@@ -34,7 +36,16 @@ export default function SettingsScreen() {
   const inputStyle = [styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }];
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={{ padding: 14 }}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: theme.bg }}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
+    >
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.bg }}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 24) + 32 }}
+      >
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <View style={styles.row}>
           <Text style={{ color: theme.text, fontWeight: '700' }}>{t('settings.language')}</Text>
@@ -112,7 +123,8 @@ export default function SettingsScreen() {
           <Text style={styles.btnTxt}>{t('settings.logout')}</Text>
         </Pressable>
       )}
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

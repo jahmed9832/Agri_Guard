@@ -18,7 +18,7 @@ import { AgriLogo } from '../../src/components/AgriLogo';
 import { ShelfRing } from '../../src/components/ShelfRing';
 import { StatusBadge } from '../../src/components/StatusBadge';
 import { ThresholdChart } from '../../src/components/ThresholdChart';
-import { useAppStore } from '../../src/store/useAppStore';
+import { DEFAULT_DEVICE_ID, useAppStore } from '../../src/store/useAppStore';
 import { Brand, DarkTheme, LightTheme } from '../../src/theme/tokens';
 
 export default function HomeScreen() {
@@ -60,7 +60,11 @@ export default function HomeScreen() {
         const guest = await api.guestSession();
         await setAuth(guest.access_token, guest.user_id, guest.name);
       }
-      const list = await api.listDevices();
+      let list = await api.listDevices();
+      if (!list.some((d) => d.id === DEFAULT_DEVICE_ID)) {
+        await api.claimDevice(DEFAULT_DEVICE_ID, 'AgriGuard').catch(() => {});
+        list = await api.listDevices();
+      }
       setDevices(list);
       await Promise.all(
         list.map(async (d) => {
@@ -165,12 +169,18 @@ export default function HomeScreen() {
     try {
       if (localMode) {
         await api.localSendCmd(localIp, deviceKey, { cmd, ...payload });
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        setCmdBanner(`✓ ${label || cmd} executed locally on ${primary.name}`);
       } else {
-        await api.sendCommand(primary.id, cmd, payload);
+        const res = await api.sendCommand(primary.id, cmd, payload);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        if (res.state === 'sent') {
+          setCmdBanner(`✓ ${label || cmd} sent to ${primary.name}`);
+        } else {
+          setCmdBanner(`⏳ ${label || cmd} queued (waiting for ESP32 Wi-Fi)`);
+        }
       }
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      setCmdBanner(`✓ ${label || cmd} sent to ${primary.name}`);
-      setTimeout(() => setCmdBanner(null), 3000);
+      setTimeout(() => setCmdBanner(null), 3500);
     } catch (e: any) {
       setCmdBanner(null);
       Alert.alert('Command Error', e.message);
