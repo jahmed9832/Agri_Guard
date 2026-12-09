@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 
 from app.auth import authenticate_device, decode_token, get_current_user
 from app.config import settings
@@ -60,6 +61,32 @@ def healthz():
 @app.get("/api/v1/model/info")
 def model_info():
     return predictor.info()
+
+
+@app.get("/api/v1/model/benchmark")
+def model_benchmark():
+    from pathlib import Path
+    reg_root = Path(__file__).resolve().parents[1] / "ml" / "registry" / "gbdt_spoilage"
+    files = sorted(reg_root.rglob("benchmark.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not files:
+        return {"available": False}
+    return {"available": True, **json.loads(files[0].read_text(encoding="utf-8"))}
+
+
+@app.get("/api/v1/research/dataset.csv")
+def export_research_dataset():
+    from app.models import Batch, Telemetry
+    with SessionLocal() as db:
+        rows = db.query(Telemetry).order_by(Telemetry.ts.asc()).limit(10000).all()
+        batches = {b.device_id: b for b in db.query(Batch).order_by(Batch.started_at.desc()).all()}
+    lines = ["ts,device_id,profile,temp_c,hum_pct,dew_c,rs_kohm,ratio,drop_per_min,nh3_ppm,gas_conf,remaining_h,alert_level,batch_outcome"]
+    for r in rows:
+        b = batches.get(r.device_id)
+        outcome = b.outcome if b and b.outcome else ""
+        lines.append(
+            f"{r.ts.isoformat()},{r.device_id},{r.profile_code},{r.temp_c},{r.hum_pct},{r.dew_c},{r.rs_kohm},{r.ratio},{r.drop_per_min},{r.nh3_ppm},{r.gas_conf},{r.remaining_h},{r.alert_level},{outcome}"
+        )
+    return PlainTextResponse("\n".join(lines), media_type="text/csv")
 
 
 @app.post("/api/v1/model/reload")

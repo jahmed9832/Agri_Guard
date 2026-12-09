@@ -1,0 +1,71 @@
+{
+  "benchmark": {
+    "baseline_arrhenius_temp_only": {
+      "accuracy": 0.6438,
+      "macro_f1": 0.6321,
+      "false_alarm_rate": 0.0,
+      "mae_h": 26.823,
+      "rmse_h": 76.918,
+      "r2": 0.9324
+    },
+    "random_forest_fusion": {
+      "accuracy": 0.9979,
+      "macro_f1": 0.9978,
+      "false_alarm_rate": 0.0058,
+      "mae_h": 10.688,
+      "rmse_h": 33.366,
+      "r2": 0.9873
+    },
+    "proposed_gbdt_fusion": {
+      "accuracy": 0.999,
+      "macro_f1": 0.9992,
+      "false_alarm_rate": 0.0,
+      "mae_h": 11.11,
+      "rmse_h": 25.927,
+      "r2": 0.9923
+    }
+  },
+  "per_crop": {
+    "FRUIT": {
+      "samples": 236,
+      "accuracy": 1.0,
+      "remaining_h_mae": 7.64,
+      "remaining_h_rmse": 12.435
+    },
+    "GRAIN": {
+      "samples": 234,
+      "accuracy": 1.0,
+      "remaining_h_mae": 25.573,
+      "remaining_h_rmse": 47.584
+    },
+    "MILK": {
+      "samples": 245,
+      "accuracy": 1.0,
+      "remaining_h_mae": 2.766,
+      "remaining_h_rmse": 4.523
+    },
+    "VEG": {
+      "samples": 245,
+      "accuracy": 0.9959,
+      "remaining_h_mae": 8.983,
+      "remaining_h_rmse": 17.377
+    }
+  },
+  "confusion_matrix": [
+    [
+      173,
+      0,
+      0
+    ],
+    [
+      0,
+      407,
+      1
+    ],
+    [
+      0,
+      0,
+      379
+    ]
+  ]
+}

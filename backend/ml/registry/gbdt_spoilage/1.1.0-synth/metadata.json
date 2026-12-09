@@ -30,6 +30,6 @@
     "train_samples": 3840,
     "test_samples": 960
   },
-  "created_at": "2026-12-09T12:27:23.453829+00:00",
+  "created_at": "2026-12-09T13:18:26.679792+00:00",
   "note": "Trained on Q10+threshold synthetic scenarios for pipeline validation only."
 }

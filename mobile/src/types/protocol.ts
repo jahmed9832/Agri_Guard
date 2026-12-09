@@ -47,6 +47,8 @@ export interface TelemetryData {
     nh3_ppm: number;
     warmup_s: number;
     gas_confidence: number;
+    vbat_v?: number | null;
+    battery_pct?: number | null;
   };
   shelf: {
     consumed_pct: number;

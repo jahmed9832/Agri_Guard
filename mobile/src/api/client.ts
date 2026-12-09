@@ -127,6 +127,7 @@ export const api = {
     }),
 
   modelInfo: () => apiFetch<{ model: string; model_kind: string; synthetic: boolean; metadata: any }>('/api/v1/model/info'),
+  modelBenchmark: () => apiFetch<{ available: boolean; benchmark?: any; per_crop?: any }>('/api/v1/model/benchmark'),
 
   // Local-direct mode (ESP32 AP 192.168.4.1 or LAN IP)
   localSendCmd: async (ip: string, key: string, cmdObj: Record<string, any>) => {

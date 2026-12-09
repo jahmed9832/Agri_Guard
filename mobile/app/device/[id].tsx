@@ -225,7 +225,10 @@ export default function DeviceDetailScreen() {
                 <Text style={[styles.tileVal, { color: theme.text }]}>
                   {tel?.sensors?.hum_pct !== null && tel?.sensors?.hum_pct !== undefined ? `${tel.sensors.hum_pct.toFixed(0)}%` : '--'}
                 </Text>
-                <Text style={{ color: theme.textMuted, fontSize: 11 }}>Max {tel?.profile?.hum_max ?? 90}%</Text>
+                <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                  {tel?.sensors?.dew_c !== null && tel?.sensors?.dew_c !== undefined ? `Dew ${tel.sensors.dew_c.toFixed(1)}°C` : `Max ${tel?.profile?.hum_max ?? 90}%`}
+                  {tel?.sensors?.battery_pct !== null && tel?.sensors?.battery_pct !== undefined ? ` • Bat ${tel.sensors.battery_pct}%` : ''}
+                </Text>
               </View>
               <View style={[styles.tile, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={{ color: theme.textMuted, fontSize: 12 }}>{t('home.gas')}</Text>

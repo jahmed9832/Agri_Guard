@@ -98,7 +98,6 @@ def compute_baseline_decision(
     rate_per_h = q10_factor / max(p.shelf_ref_h, 0.5)
 
     consumed = max(0.0, min(1.0, sh.consumed_pct / 100.0))
-    consumed = max(consumed, gas_frac * 0.9)
     remaining_h = round(min(9999.0, (1.0 - consumed) / max(rate_per_h, 1e-5)), 2)
 
     reasons: list[ReasonOut] = []

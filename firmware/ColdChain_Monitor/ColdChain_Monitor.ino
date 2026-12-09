@@ -73,6 +73,11 @@ constexpr int LED_RED_PIN = 18;
 constexpr int LED_YEL_PIN = 17;
 constexpr int LED_GRN_PIN = 19;
 constexpr int BUZZER_PIN  = 23;
+constexpr int VBAT_PIN    = 35;  // optional battery divider (100k+100k) on ADC1
+
+// --- Sensor selection (change DHT11 -> DHT22 for research-grade accuracy) ---
+#define CLIMATE_SENSOR_TYPE DHT11
+constexpr float VBAT_DIVIDER_RATIO  = 2.0f;
 
 // --- MQ135 electrical constants ---
 constexpr float MQ_VCC              = 3.3f;
@@ -88,8 +93,8 @@ constexpr uint32_t PROVISIONAL_S      = 30;     // 0..30s: provisional fast-drop
 constexpr uint32_t STABILIZE_S        = 300;    // 30s..5min: confidence ramps 0.5 -> 1.0
 constexpr float    PROVISIONAL_DROP   = 0.25f;  // large drop from boot ratio triggers alert
 constexpr float    RATE_WARN_PER_MIN  = 0.08f;
-constexpr uint8_t  ESCALATE_S         = 3;
-constexpr uint8_t  CLEAR_S            = 8;
+constexpr uint8_t  ESCALATE_S         = 1;      // fast 1-tick (0.5-1s) alert escalation
+constexpr uint8_t  CLEAR_S            = 2;      // fast 2-tick recovery when gas/heat clears
 constexpr uint8_t  CAL_STEPS          = 20;
 constexpr uint32_t DHT_STALE_MS       = 30000;
 constexpr uint32_t DECISION_TTL_MS    = 15000;
@@ -106,10 +111,11 @@ struct SensorDriver {
   virtual ~SensorDriver() {}
 };
 
-class Dht11Driver : public SensorDriver {
+class DhtClimateDriver : public SensorDriver {
   DHT dht;
+  const char* label;
 public:
-  Dht11Driver(uint8_t pin) : dht(pin, DHT11) {}
+  DhtClimateDriver(uint8_t pin, uint8_t type, const char* lbl) : dht(pin, type), label(lbl) {}
   bool begin() override { dht.begin(); return true; }
   bool read(float& tempC, float& humPct) override {
     float h = dht.readHumidity();
@@ -119,7 +125,7 @@ public:
     humPct = h;
     return true;
   }
-  const char* name() const override { return "DHT11"; }
+  const char* name() const override { return label; }
 };
 
 // ======================================================================
@@ -198,7 +204,7 @@ struct CloudDecision {
 //  GLOBALS
 // ======================================================================
 U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
-Dht11Driver dhtDriver(DHT_PIN);
+DhtClimateDriver dhtDriver(DHT_PIN, CLIMATE_SENSOR_TYPE, CLIMATE_SENSOR_TYPE == DHT22 ? "DHT22" : "DHT11");
 SensorDriver* climateSensor = &dhtDriver;
 
 Preferences prefs;
@@ -544,15 +550,21 @@ float correctedRs(float vSensor) {
   return rs;
 }
 
+float emaRs = -1.0f;
+
 float smoothRs(float newRs) {
-  rsBuffer[bufferIndex] = newRs;
-  bufferIndex = (bufferIndex + 1) % FILTER_SIZE;
-  if (bufferIndex == 0) bufferFilled = true;
-  int count = bufferFilled ? FILTER_SIZE : bufferIndex;
-  if (count == 0) count = FILTER_SIZE;
-  float sum = 0;
-  for (int i = 0; i < count; i++) sum += rsBuffer[i];
-  return sum / count;
+  if (emaRs < 0.0f) { emaRs = newRs; return emaRs; }
+  // Fast-attack EMA: 0.65 on gas spike (Rs drop), 0.45 on recovery
+  float alpha = (newRs < emaRs) ? 0.65f : 0.45f;
+  emaRs = alpha * newRs + (1.0f - alpha) * emaRs;
+  return emaRs;
+}
+
+float readBatteryVolts() {
+  uint32_t mv = analogReadMilliVolts(VBAT_PIN);
+  float v = (mv / 1000.0f) * VBAT_DIVIDER_RATIO;
+  if (v < 2.5f || v > 5.0f) return NAN; // unconnected pin
+  return v;
 }
 
 float calcDewPoint(float tempC, float humPct) {
@@ -611,8 +623,6 @@ float currentRatePerHour() {
 void shelfTick(float dtS) {
   float rate = currentRatePerHour();
   consumedFrac += rate * (dtS / 3600.0f);
-  float floorV = gasSpoilFrac() * 0.9f;
-  if (consumedFrac < floorV) consumedFrac = floorV;
   if (consumedFrac > 1.0f) consumedFrac = 1.0f;
   batchSec += dtS;
   lastRatePerH = rate;
@@ -1431,6 +1441,14 @@ void refreshStatusJson() {
   s["nh3_ppm"] = rnd(lastNh3, 1);
   s["warmup_s"] = warmupRemainingS();
   s["gas_confidence"] = rnd(gasConfidence, 2);
+  float vbat = readBatteryVolts();
+  if (!isnan(vbat)) {
+    s["vbat_v"] = rnd(vbat, 2);
+    s["battery_pct"] = constrain((int)roundf((vbat - 3.2f) / 1.0f * 100.0f), 0, 100);
+  } else {
+    s["vbat_v"] = nullptr;
+    s["battery_pct"] = nullptr;
+  }
 
   JsonObject sh = d["shelf"].to<JsonObject>();
   sh["consumed_pct"] = rnd(consumedFrac * 100.0f, 1);
@@ -1947,9 +1965,9 @@ void loop() {
     startCloudWs();
   }
 
-  // ---- Climate sensor every 2 s ----
+  // ---- Climate sensor every 1.5 s ----
   static unsigned long lastDhtMs = 0;
-  if (!calActive && now - lastDhtMs >= 2000) {
+  if (!calActive && now - lastDhtMs >= 1500) {
     lastDhtMs = now;
     float t, h;
     if (climateSensor->read(t, h)) {
@@ -1962,14 +1980,15 @@ void loop() {
 
   calibrationTick();
 
-  // ---- 1 Hz measurement / model / alert tick ----
+  // ---- 2 Hz (500 ms) fast measurement / model / alert tick ----
   static unsigned long lastTickMs = millis();
-  static uint32_t secCounter = 0;
-  if (!calActive && now - lastTickMs >= 1000) {
+  static uint32_t halfSecCounter = 0;
+  if (!calActive && now - lastTickMs >= 500) {
     float dtS = (now - lastTickMs) / 1000.0f;
     if (dtS > 5.0f) dtS = 5.0f;
     lastTickMs = now;
-    secCounter++;
+    halfSecCounter++;
+    uint32_t secCounter = halfSecCounter / 2;
 
     updateGasConfidence();
     lastVout  = readAdcVolts() * ADC_DIVIDER_RATIO;
@@ -1980,13 +1999,13 @@ void loop() {
 
     if (!isProvisional() && lastRatio < minRatioSession) minRatioSession = lastRatio;
 
-    if (secCounter % 10 == 0) {
+    if (halfSecCounter % 20 == 0) {
       if (rateCount < 7) rateCount++;
       for (int i = 6; i > 0; i--) rateHist[i] = rateHist[i - 1];
       rateHist[0] = lastRatio;
       if (rateCount >= 7) ratioDropPerMin = rateHist[6] - lastRatio;
     }
-    if (secCounter % 5 == 0) {
+    if (halfSecCounter % 10 == 0) {
       if (trendCount >= TREND_N) { memmove(trend, trend + 1, TREND_N - 1); trendCount = TREND_N - 1; }
       trend[trendCount++] = (uint8_t)(ratioNorm(lastRatio) * 100.0f);
     }
@@ -2000,20 +2019,20 @@ void loop() {
       screenSleep = true; u8g2.setPowerSave(1);
     }
 
-    if (secCounter % 600 == 0) saveBatch();
+    if (halfSecCounter % 1200 == 0) saveBatch();
 
     refreshStatusJson();
     eventTag = "tick";
-    if (wsServer.connectedClients() > 0) wsServer.broadcastTXT(statusJson.c_str(), statusJson.length());
-    if (wsCloudConnected && (secCounter % cfg.postIntervalS == 0 || pushNow)) {
+    if (wsServer.connectedClients() > 0 && (halfSecCounter % 2 == 0 || pushNow)) {
+      wsServer.broadcastTXT(statusJson.c_str(), statusJson.length());
+    }
+    if (wsCloudConnected && ((halfSecCounter % (cfg.postIntervalS * 2) == 0) || pushNow)) {
       pushNow = false;
       wsClient.sendTXT(statusJson.c_str(), statusJson.length());
-    } else if (!wsCloudConnected && !cfg.backendUrl[0] && (secCounter % 10 == 0)) {
-      // Only buffer if backend URL is configured and unreachable
-    } else if (!wsCloudConnected && cfg.backendUrl[0] && backendState == 2 && (secCounter % 10 == 0)) {
+    } else if (!wsCloudConnected && cfg.backendUrl[0] && backendState == 2 && (halfSecCounter % 20 == 0)) {
       bufferOfflineSample(statusJson);
     }
-    if (SERIAL_TELEMETRY && secCounter % 2 == 0) Serial.println(statusJson);
+    if (SERIAL_TELEMETRY && halfSecCounter % 4 == 0) Serial.println(statusJson);
   }
 
   // ---- outputs + display ----

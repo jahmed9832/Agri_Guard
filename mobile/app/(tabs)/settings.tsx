@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { api } from '../../src/api/client';
 import { useAppStore } from '../../src/store/useAppStore';
 import { Brand, DarkTheme, LightTheme } from '../../src/theme/tokens';
@@ -24,9 +24,11 @@ export default function SettingsScreen() {
   const [urlInput, setUrlInput] = useState(apiUrl);
   const [ipInput, setIpInput] = useState(localIp);
   const [modelMeta, setModelMeta] = useState<{ model: string; model_kind: string; synthetic: boolean } | null>(null);
+  const [bench, setBench] = useState<any>(null);
 
   useEffect(() => {
     api.modelInfo().then(setModelMeta).catch(() => {});
+    api.modelBenchmark().then((r) => r.available && setBench(r.benchmark)).catch(() => {});
   }, [apiUrl]);
 
   const inputStyle = [styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }];
@@ -79,6 +81,26 @@ export default function SettingsScreen() {
           <Text style={{ color: modelMeta.synthetic ? Brand.watch : Brand.fresh, fontWeight: '700', marginTop: 2 }}>
             Synthetic: {modelMeta.synthetic ? 'YES (pipeline baseline)' : 'NO (real data)'}
           </Text>
+          {bench && (
+            <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.border }}>
+              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Research Benchmark (Baseline vs Proposed):</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4 }}>
+                • Baseline (Temp-Only): Acc {(bench.baseline_arrhenius_temp_only.accuracy * 100).toFixed(1)}% • RMSE {bench.baseline_arrhenius_temp_only.rmse_h}h
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
+                • Random Forest: Acc {(bench.random_forest_fusion.accuracy * 100).toFixed(1)}% • RMSE {bench.random_forest_fusion.rmse_h}h
+              </Text>
+              <Text style={{ color: Brand.fresh, fontWeight: '700', fontSize: 12, marginTop: 2 }}>
+                • Proposed GBDT: Acc {(bench.proposed_gbdt_fusion.accuracy * 100).toFixed(1)}% • RMSE {bench.proposed_gbdt_fusion.rmse_h}h • R² {bench.proposed_gbdt_fusion.r2}
+              </Text>
+            </View>
+          )}
+          <Pressable
+            style={[styles.btn, { marginTop: 12 }]}
+            onPress={() => Share.share({ message: `${apiUrl}/api/v1/research/dataset.csv` })}
+          >
+            <Text style={styles.btnTxt}>Export Research Dataset (CSV)</Text>
+          </Pressable>
         </View>
       )}
 
