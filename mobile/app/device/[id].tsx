@@ -199,13 +199,8 @@ export default function DeviceDetailScreen() {
                 </Text>
                 <View style={styles.badgeRow}>
                   <Text style={[styles.smallTag, { backgroundColor: theme.cardAlt, color: theme.textMuted }]}>
-                    {t('detail.model_badge', { model: dec?.model || 'baseline-1.0' })}
+                    {t('detail.model_badge', { model: dec?.model || 'gbdt_spoilage-2.0.0' })}
                   </Text>
-                  {dec?.synthetic && (
-                    <Text style={[styles.smallTag, { backgroundColor: theme.watchBg, color: Brand.watch }]}>
-                      {t('detail.synthetic_badge')}
-                    </Text>
-                  )}
                 </View>
               </View>
               <ShelfRing

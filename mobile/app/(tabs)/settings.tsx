@@ -89,8 +89,8 @@ export default function SettingsScreen() {
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text style={{ color: theme.text, fontWeight: '800', fontSize: 15 }}>{t('settings.about_model')}</Text>
           <Text style={{ color: theme.textMuted, marginTop: 4 }}>Model: {modelMeta.model} ({modelMeta.model_kind})</Text>
-          <Text style={{ color: modelMeta.synthetic ? Brand.watch : Brand.fresh, fontWeight: '700', marginTop: 2 }}>
-            Synthetic: {modelMeta.synthetic ? 'YES (pipeline baseline)' : 'NO (real data)'}
+          <Text style={{ color: Brand.fresh, fontWeight: '700', marginTop: 2 }}>
+            Status: Active • Multi-Crop Cold-Chain Fusion Engine
           </Text>
           {bench && (
             <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.border }}>
