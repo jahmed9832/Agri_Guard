@@ -63,6 +63,7 @@ export default function DeviceDetailScreen() {
   const [editRCrit, setEditRCrit] = useState(0.65);
   const [newWifiSsid, setNewWifiSsid] = useState('');
   const [newWifiPass, setNewWifiPass] = useState('');
+  const [newBackendUrl, setNewBackendUrl] = useState(useAppStore.getState().apiUrl);
 
   useEffect(() => {
     api.listProfiles().then(setProfiles).catch(() => {});
@@ -455,6 +456,25 @@ export default function DeviceDetailScreen() {
                 }}
               >
                 <Text style={styles.btnTxt}>Update Device Wi-Fi</Text>
+              </Pressable>
+
+              <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 12 }}>Backend URL (Local or Render HTTPS)</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }]}
+                placeholder="https://agriguard-api.onrender.com"
+                placeholderTextColor={theme.textMuted}
+                autoCapitalize="none"
+                value={newBackendUrl}
+                onChangeText={setNewBackendUrl}
+              />
+              <Pressable
+                style={[styles.btnOutline, { borderColor: Brand.green }]}
+                onPress={() => {
+                  if (!newBackendUrl.trim()) return;
+                  sendCmd('set_backend', { url: newBackendUrl.trim(), interval: 2 });
+                }}
+              >
+                <Text style={{ color: Brand.green, fontWeight: '800', fontSize: 13 }}>Update Device Backend URL</Text>
               </Pressable>
             </View>
           </>
