@@ -21,11 +21,11 @@ In developing agricultural supply chains, up to 20–35% of perishable produce i
 
 | Research Gap in Existing Literature / Systems | AgriGuard's Solution |
 |---|---|
-| **MQ135 3-minute heater warm-up blind spot** | **Quick-Start Provisional Mode:** Persists clean-air `R0` in NVS flash, streams readings in `<= 3 s`, tracks `gas_confidence` (`0.25 -> 1.0`), and detects large sudden gas drops immediately without blocking temperature/humidity alerts. |
-| **Fixed-threshold false alarms at ambient room temp** | **Dynamic Room Baseline Calibration + Boot Grace:** Guided boot flow (`Crop Menu -> BTN2 Room Calibration`) captures current ambient temperature (`tempBase`) and clean-air `R0` as normal, suppresses boot transients for `15 s`, guards against disconnected pins (`validGas()`, `validDht()`), and limits buzzer takeover to `5 s` max. |
-| **Slow moving-average gas lag & stuck alarms** | **Fast-Attack EMA (`2 Hz`) + Decoupled Shelf Latch:** Uses asymmetric EMA (`alpha = 0.65` on spike, `0.45` on recovery) for `< 1.5 s` lighter/VOC detection and `2-tick` recovery without permanently latching shelf-life consumption. |
-| **Temp-only Arrhenius models ignore humidity & VOCs** | **Multi-Sensor Fusion Engine:** Combines Q10 thermal decay, humidity/chill multipliers, EWMA anomaly detection, and `GradientBoosting` / `RandomForest` models to predict **Remaining Shelf-Life (hours)** and **Spoilage Risk Score (0–100%)**. |
-| **Data loss on rural highways / offline markets** | **Store-and-Forward + Local Direct Mode:** ESP32 buffers up to `2,000` samples in `LittleFS` (`/offline_buf.ndjson`) and replays them on reconnect (`buffered: true`). Local AP (`AgriGuard-XXXX`, `192.168.4.1`) allows direct app control without internet. |
+| **MQ135 3-minute heater warm-up blind spot** | **Quick-Start Provisional Mode:** Persists clean-air `R0` and `rsCalibratedRef` in NVS flash, streams readings in `<= 3 s`, tracks `gas_confidence` (`0.25 -> 1.0`), and enables provisional sudden gas-drop detection (`8–18 s`) without ever blocking temperature/humidity or sensor-fault alerts. |
+| **Fixed-threshold false alarms at ambient room temp** | **Dynamic Room Baseline Calibration + Boot Grace:** Guided boot flow (`Crop Menu -> BTN2 Room Calibration`) captures ambient `tempBase` (capped by `effTempMax = min(p.tempMax, tempBase + band)`) and clean-air `R0`, suppresses boot transients for `8 s`, detects disconnected DHT11/MQ135 (`R_SENSOR`), and limits buzzer takeover to `5 s` per alert (`60 s` CRIT reminder). |
+| **Slow moving-average gas lag & stuck alarms** | **Fast-Attack EMA (`2 Hz`) + Hysteresis:** Uses asymmetric EMA (`alpha = 0.65` on spike, `0.45` on recovery) with `3-tick (1.5 s)` escalation and `4-tick (2.0 s)` hysteresis recovery (`0.5 °C / 2% / 0.02` band) without permanently latching shelf-life consumption. |
+| **Temp-only Arrhenius models ignore humidity & VOCs** | **Multi-Sensor Fusion Engine:** Combines Q10 thermal decay, humidity/chill multipliers, EWMA anomaly detection, and `GradientBoosting` / `RandomForest` models (`gbdt_spoilage-1.2.0-synth`) to predict **Remaining Shelf-Life (hours)** and **Spoilage Risk Score (0–100%)**. |
+| **Data loss on rural highways / offline markets** | **Store-and-Forward + Local Direct Mode:** ESP32 uses `fsMutex`-protected `LittleFS` segment rotation (`/offline_buf.ndjson` + `/offline_buf_prev.ndjson`) with offset-streaming replay (`buffered: true`) and idempotent `(device_id, ts)` backend deduplication. Local AP (`AgriGuard-XXXX`, `192.168.4.1`) enables direct app control offline. |
 | **Lack of labelled post-harvest spoilage datasets** | **Research Dataset & Benchmark Pipeline:** Built-in batch outcome labelling (`good`, `spoiled`, `sold_early`), `GET /api/v1/research/dataset.csv` export, and `GET /api/v1/model/benchmark` comparing Baseline vs. RF vs. Proposed GBDT. |
 
 ---
@@ -62,10 +62,10 @@ flowchart LR
 ## 5. Key Features by Layer
 
 ### A. ESP32 Firmware v4 ([ColdChain_Monitor.ino](firmware/ColdChain_Monitor/ColdChain_Monitor.ino))
-- **Fast Boot (`<= 3 s`):** Short splash -> Crop Selection Menu -> Room T&Gas Calibration Prompt -> Live Monitor.
-- **Zero False Hardware Alerts:** `15 s` boot stabilization grace, `validGas()` / `validDht()` hardware guards, and cloud decisions never escalate hardware buzzer when local sensors are safe.
-- **2 Hz Gas & Alert Loop:** Fast-attack EMA detects sudden gas spikes in `~0.5–1.5 s` and clears within `2 s` after removal; `5 s` max buzzer auto-off.
-- **In-App Wi-Fi & Backend Provisioning:** Credentials saved in NVS flash; no code edits required to switch Wi-Fi or move from local server to Render cloud.
+- **Fast Boot & Crisp Logo (`<= 3 s`):** `36×36` Shield+Leaf OLED splash -> Crop Selection Menu (`menuSel`) -> Room T&Gas Calibration Prompt -> Live Monitor (`GAS OFF` shown until calibrated).
+- **Fail-Safe Reliability:** `8 s` boot grace, `30 s` MQ135 + `8 s` DHT11 fault detection (`R_SENSOR`), `15 s` hardware task watchdog (`esp_task_wdt`), and Core 0 / Core 1 mutex-isolated `12-slot` TX + `4-slot` RX ring queues.
+- **2 Hz Gas & Alert Loop:** Fast-attack EMA detects sudden gas spikes in `~1.5 s` and clears with `2.0 s` hysteresis; `5 s` auto-mute with `60 s` persistent CRIT reminder.
+- **In-App Wi-Fi & Backend Provisioning:** Credentials saved in NVS flash (no hardcoded Wi-Fi secrets in source); dual-path provisioning via Local AP (`192.168.4.1`) or Render Cloud.
 
 ### B. FastAPI Backend & ML Engine ([backend/](backend/))
 - **4 Crop Presets ([presets.py](backend/app/presets.py)):**
@@ -87,10 +87,10 @@ Evaluated on `8,000` synthetic multi-crop samples (`2,000` per crop, 80/20 split
 | **Proposed GBDT Multi-Sensor Fusion** | **`99.88%`** | **`0.9990`** | **`0.0000`** | **`5.224`** | **`15.205`** | **`0.9968`** |
 
 ### D. Mobile App ([mobile/](mobile/))
-- **Custom SVG Logo & Animated Splash Screen** with zero-login guest auto-connect (`/api/v1/auth/guest`).
+- **Custom SVG Logo & Animated Splash Screen** with zero-login guest auto-connect (`/api/v1/auth/guest`) and auto-paired `CC-20FB3F` device.
 - **Full-Screen Live Home Dashboard:** `ShelfRing`, Risk %, Temperature, Humidity, Dew Point, Gas Ratio, Live `ThresholdChart`, and Quick Actions (`Calibrate`, `Mute`, `Connect / Wi-Fi`).
 - **Device Detail Tabs:** `Live`, `Analysis` (`1h/6h/24h/7d` charts + `"Why this decision?"` + CSV export), `Control` (Ideal Storage Mode + Threshold Sliders + Wi-Fi/Backend URL switcher), and `Alerts`.
-- **Bilingual & Accessible:** Complete Bangla (`bn`) and English (`en`) translations, Dark/Light themes, and `SafeAreaInsets` support for Android 3-button navigation bars.
+- **Bilingual & Responsive:** Defaults to **English** with pure **Bangla** toggle (keeping `AgriGuard` brand header), Dark/Light themes, `KeyboardAvoidingView`, and `SafeAreaInsets` support for Android APKs.
 
 ---
 
@@ -147,12 +147,12 @@ cd d:\AGRI_GUARD\backend
 python -m scripts.simulator --crop MILK --scenario heat_spike --steps 6
 ```
 
-### 4. Cloud Deployment (Render)
-Connect this repository to **Render** as a **Blueprint** (`render.yaml` is included). Once deployed, update the URL in the mobile app under **Settings -> Backend Server URL** and **Control -> Update Device Backend URL**.
+### 4. Cloud Deployment (Render + Supabase PostgreSQL)
+Live API: `https://agriguard-api-g7aq.onrender.com` (Blueprint `render.yaml` trains `gbdt_spoilage-1.2.0-synth` during build and connects to Supabase PostgreSQL via `AGRIGUARD_DATABASE_URL`).
 
 ---
 
 ## 8. Limitations & Future Work
-1. **Synthetic Pre-training:** Current ML weights (`1.1.0-synth`) are trained on synthetic Q10 scenarios and are **not validated for food-safety decisions** until retrained on real lab/field batch outcomes (`ml/train.py`).
+1. **Synthetic Pre-training:** Current ML weights (`1.2.0-synth`) are trained on synthetic Q10 scenarios and are **not validated for food-safety decisions** until retrained on real lab/field batch outcomes (`ml/train.py`).
 2. **Sensor Tolerance:** DHT11 has `±2 °C / ±5 %RH` accuracy; upgrading to DHT22 or SHT31 with a 3D-printed thermally isolated MQ135 baffle chamber is recommended for field trials.
 3. **Production Push Notifications:** Remote Android push notifications require an EAS development/production build (local notifications + WebSocket alerts work inside Expo Go).

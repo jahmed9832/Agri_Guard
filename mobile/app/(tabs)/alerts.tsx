@@ -37,11 +37,11 @@ export default function AlertsTabScreen() {
         keyExtractor={(a) => String(a.id)}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} />}
         contentContainerStyle={{ padding: 14 }}
-        ListEmptyComponent={<Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 40 }}>No alerts yet.</Text>}
+        ListEmptyComponent={<Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 40 }}>{t('alerts.empty')}</Text>}
         renderItem={({ item }) => (
           <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <View style={styles.row}>
-              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>
+            <View style={[styles.row, { gap: 8 }]}>
+              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 15, flex: 1 }}>
                 {item.device_id} • {item.msg}
               </Text>
               <StatusBadge level={(item.level as 0 | 1 | 2) || 1} theme={theme} />

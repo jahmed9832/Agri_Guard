@@ -90,11 +90,11 @@ export default function SettingsScreen() {
           <Text style={{ color: theme.text, fontWeight: '800', fontSize: 15 }}>{t('settings.about_model')}</Text>
           <Text style={{ color: theme.textMuted, marginTop: 4 }}>Model: {modelMeta.model} ({modelMeta.model_kind})</Text>
           <Text style={{ color: Brand.fresh, fontWeight: '700', marginTop: 2 }}>
-            Status: Active • Multi-Crop Cold-Chain Fusion Engine
+            {t('settings.model_status')}
           </Text>
           {bench && (
             <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.border }}>
-              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Research Benchmark (Baseline vs Proposed):</Text>
+              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>{t('settings.benchmark_title')}:</Text>
               <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4 }}>
                 • Baseline (Temp-Only): Acc {(bench.baseline_arrhenius_temp_only.accuracy * 100).toFixed(1)}% • RMSE {bench.baseline_arrhenius_temp_only.rmse_h}h
               </Text>
@@ -110,7 +110,7 @@ export default function SettingsScreen() {
             style={[styles.btn, { marginTop: 12 }]}
             onPress={() => Share.share({ message: `${apiUrl}/api/v1/research/dataset.csv` })}
           >
-            <Text style={styles.btnTxt}>Export Research Dataset (CSV)</Text>
+            <Text style={styles.btnTxt}>{t('settings.export_dataset')}</Text>
           </Pressable>
         </View>
       )}

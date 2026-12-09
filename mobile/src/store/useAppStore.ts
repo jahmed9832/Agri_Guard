@@ -79,7 +79,7 @@ export const useAppStore = create<AppState>()(
       token: null,
       userId: null,
       userName: 'Farmer',
-      language: 'bn',
+      language: 'en',
       darkMode: false,
       apiUrl: DEFAULT_API_URL,
       localMode: false,

@@ -193,13 +193,13 @@ export default function HomeScreen() {
       <View style={[styles.topStrip, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <View style={styles.brandRow}>
           <AgriLogo size={28} />
-          <View style={{ flexShrink: 1 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={[styles.brandName, { color: theme.text }]} numberOfLines={1}>
               {t('app_name')}
             </Text>
             <View style={styles.connRow}>
               {wsConnected ? <Wifi size={12} color={Brand.fresh} /> : <WifiOff size={12} color={Brand.watch} />}
-              <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 11 }} numberOfLines={1}>
+              <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 11, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">
                 {localMode ? t('status.local_mode') : wsConnected ? t('status.online') : t('status.offline')} • {nowStr}
               </Text>
             </View>
@@ -249,7 +249,7 @@ export default function HomeScreen() {
                   {pSecAgo !== null ? ` • ${t('status.last_seen', { sec: pSecAgo })}` : ''}
                 </Text>
                 <Text style={[styles.heroHeadline, { color: pLvl === 2 ? Brand.critical : Brand.green }]} numberOfLines={1}>
-                  {pDec?.msg2 || pTel?.alert?.sub || 'Connecting...'}
+                  {pDec?.msg2 || pTel?.alert?.sub || t('home.connecting')}
                 </Text>
                 <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4 }} numberOfLines={2}>
                   {language === 'bn' ? pDec?.advice_bn : pDec?.advice_en || ''}
@@ -276,7 +276,7 @@ export default function HomeScreen() {
                   {pTel?.sensors?.temp_c !== null && pTel?.sensors?.temp_c !== undefined ? `${pTel.sensors.temp_c.toFixed(1)}°C` : '--'}
                 </Text>
                 <Text style={{ color: theme.textMuted, fontSize: 10 }} numberOfLines={1}>
-                  {pTel?.sensors?.temp_base ? `Base ${pTel.sensors.temp_base}°C` : `Max ${pTel?.profile?.temp_max ?? 28}°C`}
+                  {pTel?.sensors?.temp_base ? `${t('home.base_lbl')} ${pTel.sensors.temp_base}°C` : `${t('home.max_lbl')} ${pTel?.profile?.temp_max ?? 28}°C`}
                 </Text>
               </View>
 
@@ -289,7 +289,7 @@ export default function HomeScreen() {
                   {pTel?.sensors?.hum_pct !== null && pTel?.sensors?.hum_pct !== undefined ? `${pTel.sensors.hum_pct.toFixed(0)}%` : '--'}
                 </Text>
                 <Text style={{ color: theme.textMuted, fontSize: 10 }} numberOfLines={1}>
-                  {pTel?.sensors?.dew_c !== null && pTel?.sensors?.dew_c !== undefined ? `Dew ${pTel.sensors.dew_c.toFixed(1)}°C` : `Max ${pTel?.profile?.hum_max ?? 90}%`}
+                  {pTel?.sensors?.dew_c !== null && pTel?.sensors?.dew_c !== undefined ? `${t('home.dew_lbl')} ${pTel.sensors.dew_c.toFixed(1)}°C` : `${t('home.max_lbl')} ${pTel?.profile?.hum_max ?? 90}%`}
                 </Text>
               </View>
 
@@ -309,7 +309,7 @@ export default function HomeScreen() {
 
             {/* Live Trend Chart right on Home */}
             <ThresholdChart
-              title={`${t('home.temp')} (Live)`}
+              title={`${t('home.temp')} (${t('home.live_suffix')})`}
               unit="°C"
               values={pHist.map((h) => h.temp ?? 0)}
               minBand={pTel?.profile?.temp_min}
@@ -341,7 +341,7 @@ export default function HomeScreen() {
                       ]}
                       onPress={() => quickCmd('set_profile', { idx: c.idx }, `Crop: ${c.code}`)}
                     >
-                      <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+                      <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 11 }} numberOfLines={1}>
                         {c.label}
                       </Text>
                     </Pressable>
@@ -352,7 +352,7 @@ export default function HomeScreen() {
 
             {/* Quick Actions Grid */}
             <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.sectionTitle, { color: theme.text }]}>Quick Actions</Text>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('home.quick_actions')}</Text>
               {cmdBanner && (
                 <Text style={{ color: Brand.green, fontWeight: '800', fontSize: 12, marginBottom: 8 }}>
                   {cmdBanner}
@@ -361,19 +361,19 @@ export default function HomeScreen() {
               <View style={styles.actionsGrid}>
                 <Pressable style={[styles.actionBtn, { backgroundColor: Brand.green }]} onPress={() => router.push(`/device/${primary.id}`)}>
                   <Activity size={16} color="#FFFFFF" />
-                  <Text style={styles.actionTxtWhite}>Full Monitor & Analysis</Text>
+                  <Text style={styles.actionTxtWhite} numberOfLines={2}>{t('home.full_monitor')}</Text>
                 </Pressable>
-                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('calibrate', {}, 'Calibrate Room')}>
+                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('calibrate', {}, t('home.calibrate_room'))}>
                   <Sliders size={16} color={theme.text} />
-                  <Text style={[styles.actionTxt, { color: theme.text }]}>Calibrate Room</Text>
+                  <Text style={[styles.actionTxt, { color: theme.text }]} numberOfLines={2}>{t('home.calibrate_room')}</Text>
                 </Pressable>
-                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('mute', { value: !(pTel?.alert?.muted ?? false) }, pTel?.alert?.muted ? 'Unmute' : 'Mute')}>
+                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('mute', { value: !(pTel?.alert?.muted ?? false) }, pTel?.alert?.muted ? t('detail.unmute') : t('detail.mute'))}>
                   <VolumeX size={16} color={theme.text} />
-                  <Text style={[styles.actionTxt, { color: theme.text }]}>{pTel?.alert?.muted ? t('detail.unmute') : t('detail.mute')}</Text>
+                  <Text style={[styles.actionTxt, { color: theme.text }]} numberOfLines={2}>{pTel?.alert?.muted ? t('detail.unmute') : t('detail.mute')}</Text>
                 </Pressable>
                 <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => router.push('/onboarding')}>
                   <Plus size={16} color={Brand.green} />
-                  <Text style={[styles.actionTxt, { color: theme.text }]}>Connect / Wi-Fi</Text>
+                  <Text style={[styles.actionTxt, { color: theme.text }]} numberOfLines={2}>{t('home.connect_wifi')}</Text>
                 </Pressable>
               </View>
             </View>
@@ -418,10 +418,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     gap: 8,
   },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
   brandName: { fontSize: 15, fontWeight: '900' },
   connRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  summaryPills: { flexDirection: 'row', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' },
+  summaryPills: { flexDirection: 'row', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end', flexShrink: 0 },
   pill: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999, fontSize: 10, fontWeight: '800', overflow: 'hidden' },
   empty: { paddingTop: 72, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 28 },
   emptyTxt: { fontSize: 15, textAlign: 'center', marginBottom: 16 },
@@ -448,8 +448,8 @@ const styles = StyleSheet.create({
   card: { borderRadius: 16, borderWidth: 1, padding: 14, marginBottom: 12 },
   sectionTitle: { fontSize: 15, fontWeight: '800', marginBottom: 10 },
   actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  actionBtn: { width: '48%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 12, paddingHorizontal: 8, borderRadius: 12 },
-  cropBtn: { flex: 1, paddingVertical: 10, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  actionBtn: { width: '48.5%', minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, paddingHorizontal: 8, borderRadius: 12 },
+  cropBtn: { flex: 1, paddingVertical: 10, paddingHorizontal: 4, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   actionTxtWhite: { color: '#FFFFFF', fontWeight: '800', fontSize: 12, flexShrink: 1 },
   actionTxt: { fontWeight: '800', fontSize: 12, flexShrink: 1 },
   fab: {

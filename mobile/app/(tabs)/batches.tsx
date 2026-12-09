@@ -42,7 +42,7 @@ export default function BatchesTabScreen() {
         keyExtractor={(b) => String(b.id)}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} />}
         contentContainerStyle={{ padding: 14 }}
-        ListEmptyComponent={<Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 40 }}>No storage batches recorded yet.</Text>}
+        ListEmptyComponent={<Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 40 }}>{t('batches.empty')}</Text>}
         renderItem={({ item }) => (
           <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>

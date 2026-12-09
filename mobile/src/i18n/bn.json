@@ -1,5 +1,5 @@
 {
-  "app_name": "এগ্রিগার্ড",
+  "app_name": "AgriGuard",
   "tagline": "স্মার্ট কোল্ড-চেইন ও পচন রোধক মনিটর",
   "tabs": {
     "home": "হোম",
@@ -28,7 +28,16 @@
     "risk": "ঝুঁকি",
     "temp": "তাপমাত্রা",
     "hum": "আর্দ্রতা",
-    "gas": "গ্যাস"
+    "gas": "গ্যাস",
+    "quick_actions": "দ্রুত কমান্ড",
+    "full_monitor": "বিস্তারিত মনিটর ও বিশ্লেষণ",
+    "calibrate_room": "রুম ক্যালিব্রেট",
+    "connect_wifi": "সংযোগ / Wi-Fi",
+    "live_suffix": "লাইভ",
+    "connecting": "সংযোগ হচ্ছে...",
+    "base_lbl": "বেস",
+    "max_lbl": "সর্বোচ্চ",
+    "dew_lbl": "শিশির"
   },
   "detail": {
     "live": "লাইভ",
@@ -65,6 +74,11 @@
     "test_alarm": "অ্যালার্ম টেস্ট",
     "reboot": "রিবুট",
     "last_changed": "সর্বশেষ পরিবর্তন: {{src}}",
+    "ideal_mode_btn": "অটো-ক্যালিব্রেট আইডিয়াল মোড",
+    "wifi_setup_title": "ডিভাইস Wi-Fi সেটআপ",
+    "update_wifi_btn": "ডিভাইস Wi-Fi আপডেট",
+    "backend_url_lbl": "সার্ভার URL (লোকাল বা Render)",
+    "update_backend_btn": "সার্ভার URL আপডেট করুন",
     "cmd_state": {
       "queued": "অপেক্ষমান",
       "sent": "পাঠানো হয়েছে",
@@ -88,8 +102,12 @@
     "send_to_device": "ডিভাইসে পাঠান",
     "claim_device": "ডিভাইস যুক্ত করুন"
   },
+  "alerts": {
+    "empty": "এখনও কোনো সতর্কতা নেই।"
+  },
   "batches": {
     "title": "সংরক্ষণ ব্যাচ ও ফলাফল",
+    "empty": "এখনও কোনো ব্যাচ রেকর্ড হয়নি।",
     "mark_good": "ভালো ছিল",
     "mark_spoiled": "নষ্ট হয়েছে",
     "mark_sold": "আগেই বিক্রি"
@@ -103,6 +121,9 @@
     "local_ip": "ESP32 লোকাল IP",
     "save": "সেভ করুন",
     "logout": "লগআউট",
-    "about_model": "AI মডেল তথ্য"
+    "about_model": "AI মডেল তথ্য",
+    "model_status": "অবস্থা: সক্রিয় • মাল্টি-ক্রপ কোল্ড-চেইন এআই ইঞ্জিন",
+    "benchmark_title": "গবেষণা বেঞ্চমার্ক (বেসলাইন বনাম প্রস্তাবিত)",
+    "export_dataset": "রিসার্চ ডেটাসেট (CSV) ডাউনলোড"
   }
 }

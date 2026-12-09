@@ -366,10 +366,10 @@ export default function DeviceDetailScreen() {
 
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Pressable style={[styles.btnOutline, { borderColor: Brand.green, flex: 1 }]} onPress={handleCheckSafeTemp}>
-                  <Text style={{ color: Brand.green, fontWeight: '700', fontSize: 12 }}>{t('control.check_safe_temp')}</Text>
+                  <Text style={{ color: Brand.green, fontWeight: '700', fontSize: 12, textAlign: 'center' }} numberOfLines={2}>{t('control.check_safe_temp')}</Text>
                 </Pressable>
                 <Pressable style={[styles.btn, { flex: 1 }]} onPress={handleStartIdealMode}>
-                  <Text style={[styles.btnTxt, { fontSize: 12 }]}>Auto-Calibrate Ideal Mode</Text>
+                  <Text style={[styles.btnTxt, { fontSize: 12 }]} numberOfLines={2}>{t('control.ideal_mode_btn')}</Text>
                 </Pressable>
               </View>
 
@@ -439,7 +439,7 @@ export default function DeviceDetailScreen() {
 
             {/* Change Device Wi-Fi */}
             <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.h3, { color: theme.text }]}>Device Wi-Fi Setup</Text>
+              <Text style={[styles.h3, { color: theme.text }]}>{t('control.wifi_setup_title')}</Text>
               <TextInput
                 style={[styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }]}
                 placeholder="Wi-Fi SSID"
@@ -483,10 +483,10 @@ export default function DeviceDetailScreen() {
                   }
                 }}
               >
-                <Text style={styles.btnTxt}>Update Device Wi-Fi</Text>
+                <Text style={styles.btnTxt}>{t('control.update_wifi_btn')}</Text>
               </Pressable>
 
-              <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 12 }}>Backend URL (Local or Render HTTPS)</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 12 }}>{t('control.backend_url_lbl')}</Text>
               <TextInput
                 style={[styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }]}
                 placeholder="https://agriguard-api.onrender.com"
@@ -502,7 +502,7 @@ export default function DeviceDetailScreen() {
                   sendCmd('set_backend', { url: newBackendUrl.trim(), interval: 2 });
                 }}
               >
-                <Text style={{ color: Brand.green, fontWeight: '800', fontSize: 13 }}>Update Device Backend URL</Text>
+                <Text style={{ color: Brand.green, fontWeight: '800', fontSize: 13 }}>{t('control.update_backend_btn')}</Text>
               </Pressable>
             </View>
           </>
@@ -511,12 +511,12 @@ export default function DeviceDetailScreen() {
         {tab === 'alerts' && (
           <>
             {alerts.length === 0 ? (
-              <Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 24 }}>No alerts yet.</Text>
+              <Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 24 }}>{t('alerts.empty')}</Text>
             ) : (
               alerts.map((a) => (
                 <View key={a.id} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>{a.msg}</Text>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ color: theme.text, fontWeight: '800', fontSize: 16, flex: 1 }}>{a.msg}</Text>
                     <StatusBadge level={(a.level as 0 | 1 | 2) || 1} theme={theme} />
                   </View>
                   <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 4 }}>
