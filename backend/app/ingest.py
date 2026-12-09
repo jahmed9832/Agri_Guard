@@ -26,10 +26,10 @@ async def ingest_telemetry(
     if not payload.buffered and payload.seq > 0 and payload.seq == device.last_seq:
         decision = predictor.predict(payload, ts_unix)
         return decision, []
-    if payload.buffered and payload.seq > 0:
+    if payload.buffered and payload.ts:
         dup = (
             db.query(Telemetry.id)
-            .filter(Telemetry.device_id == device.id, Telemetry.seq == payload.seq, Telemetry.ts == sample_dt)
+            .filter(Telemetry.device_id == device.id, Telemetry.ts == sample_dt)
             .first()
         )
         if dup:

@@ -40,6 +40,7 @@
 #include <Preferences.h>
 #include <LittleFS.h>
 #include <WiFi.h>
+#include <esp_task_wdt.h>
 #include <WiFiClientSecure.h>
 #include <WebServer.h>
 #include <WebSocketsServer.h>
@@ -89,7 +90,7 @@ constexpr float NH3_B               = -2.473f;
 constexpr bool  USE_TH_COMPENSATION = true;
 
 // --- Quick-start & alert behaviour ---
-constexpr uint32_t PROVISIONAL_S      = 10;     // 0..10s: provisional fast-drop gas mode
+constexpr uint32_t PROVISIONAL_S      = 18;     // 8..18s: provisional fast-drop gas mode
 constexpr uint32_t STABILIZE_S        = 30;     // 10..30s: confidence ramps 0.5 -> 1.0
 constexpr float    PROVISIONAL_DROP   = 0.25f;  // large drop from boot ratio triggers alert
 constexpr float    RATE_WARN_PER_MIN  = 0.12f;  // massive rapid gas drop only
@@ -262,6 +263,7 @@ int trendCount = 0;
 enum BootStage : uint8_t { STAGE_CROP_MENU = 0, STAGE_CALIB_PROMPT = 1, STAGE_RUNNING = 2 };
 BootStage bootStage = STAGE_CROP_MENU;
 unsigned long bootStageMs = 0;
+uint8_t menuSel = 0;
 
 // alert & cloud decision state
 AlertLevel localAlert = ALERT_NONE;
@@ -295,13 +297,14 @@ unsigned long bootMs = 0;
 
 // network shared state
 String statusJson = "{}";
-String pendingCmd = "";
+constexpr int CMD_RX_CAP = 4;
+String pendingCmdRing[CMD_RX_CAP];
+int cmdRxHead = 0, cmdRxTail = 0, cmdRxCount = 0;
 constexpr int CLOUD_TX_CAP = 12;
 String cloudTxRing[CLOUD_TX_CAP];
 int cloudTxHead = 0, cloudTxTail = 0, cloudTxCount = 0;
 SemaphoreHandle_t jsonMutex;
 SemaphoreHandle_t fsMutex;
-volatile bool pendingFlag = false;
 volatile bool pushNow = false;
 volatile bool reconnectCloudWs = false;
 volatile uint8_t backendState = 0;   // 0=off, 1=ok, 2=error
@@ -432,6 +435,7 @@ void saveBatch() {
 void saveSettings() {
   prefs.begin("agriguard", false);
   prefs.putFloat("rsBase", rsCleanAir);
+  prefs.putFloat("rsRef", rsCalibratedRef);
   prefs.putFloat("tBase", tempBase);
   prefs.putFloat("tBand", tempBandC);
   prefs.putBool("stMode", storageModeActive);
@@ -459,6 +463,7 @@ void loadAll() {
   memcpy(profiles, DEFAULT_PROFILES, sizeof(profiles));
   prefs.begin("agriguard", false);
   rsCleanAir        = prefs.getFloat("rsBase", 125.47f);
+  rsCalibratedRef   = prefs.getFloat("rsRef", rsCleanAir);
   tempBase          = prefs.getFloat("tBase", NAN);
   tempBandC         = prefs.getFloat("tBand", 3.0f);
   storageModeActive = prefs.getBool("stMode", false);
@@ -505,7 +510,8 @@ void bufferOfflineSample(const String& jsonLine) {
   if (!f) { xSemaphoreGive(fsMutex); return; }
   if (f.size() > OFFLINE_MAX_LINES * 600) {
     f.close();
-    LittleFS.remove(OFFLINE_LOG_PATH);
+    LittleFS.remove("/offline_buf_prev.ndjson");
+    LittleFS.rename(OFFLINE_LOG_PATH, "/offline_buf_prev.ndjson");
     f = LittleFS.open(OFFLINE_LOG_PATH, FILE_APPEND);
     if (!f) { xSemaphoreGive(fsMutex); return; }
   }
@@ -516,35 +522,38 @@ void bufferOfflineSample(const String& jsonLine) {
 
 void replayOfflineSamples() {
   if (!littleFsReady || !wsCloudConnected || !fsMutex) return;
+  int qCount = 0;
+  xSemaphoreTake(jsonMutex, portMAX_DELAY);
+  qCount = cloudTxCount;
+  xSemaphoreGive(jsonMutex);
+  if (qCount >= (CLOUD_TX_CAP - 3)) return;
+
   if (xSemaphoreTake(fsMutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
-  if (!LittleFS.exists(OFFLINE_LOG_PATH)) { xSemaphoreGive(fsMutex); return; }
-  File f = LittleFS.open(OFFLINE_LOG_PATH, FILE_READ);
+  const char* path = LittleFS.exists(OFFLINE_LOG_PATH) ? OFFLINE_LOG_PATH
+                   : (LittleFS.exists("/offline_buf_prev.ndjson") ? "/offline_buf_prev.ndjson" : nullptr);
+  if (!path) { xSemaphoreGive(fsMutex); return; }
+
+  static uint32_t replayOff = 0;
+  File f = LittleFS.open(path, FILE_READ);
   if (!f) { xSemaphoreGive(fsMutex); return; }
+  if (replayOff > f.size()) replayOff = 0;
+  f.seek(replayOff);
   int sent = 0;
-  String remainder;
-  while (f.available()) {
+  while (f.available() && sent < 8) {
     String line = f.readStringUntil('\n');
     line.trim();
     if (line.length() < 10) continue;
-    int qCount = 0;
-    xSemaphoreTake(jsonMutex, portMAX_DELAY);
-    qCount = cloudTxCount;
-    xSemaphoreGive(jsonMutex);
-    if (sent < 8 && wsCloudConnected && qCount < (CLOUD_TX_CAP - 3)) {
-      int idx = line.indexOf("\"buffered\":false");
-      if (idx > 0) line.replace("\"buffered\":false", "\"buffered\":true");
-      queueCloudSend(line);
-      sent++;
-    } else {
-      remainder += line + "\n";
-    }
+    int idx = line.indexOf("\"buffered\":false");
+    if (idx > 0) line.replace("\"buffered\":false", "\"buffered\":true");
+    queueCloudSend(line);
+    sent++;
   }
+  replayOff = f.position();
+  bool done = !f.available();
   f.close();
-  if (remainder.length() == 0) {
-    LittleFS.remove(OFFLINE_LOG_PATH);
-  } else {
-    File fw = LittleFS.open(OFFLINE_LOG_PATH, FILE_WRITE);
-    if (fw) { fw.print(remainder); fw.close(); }
+  if (done) {
+    LittleFS.remove(path);
+    replayOff = 0;
   }
   xSemaphoreGive(fsMutex);
 }
@@ -667,25 +676,38 @@ void shelfTick(float dtS) {
 // ======================================================================
 //  ALERT ENGINE + CLOUD DECISION MERGE
 // ======================================================================
+float effTempMax(const Profile& p) {
+  return !isnan(tempBase) ? fminf(p.tempMax, tempBase + tempBandC) : p.tempMax;
+}
+float effTempMin(const Profile& p) {
+  float m = !isnan(tempBase) ? fmaxf(p.tempMin, tempBase - tempBandC) : p.tempMin;
+  return fminf(m, effTempMax(p) - 0.5f);
+}
+
 uint16_t computeReasons() {
   const Profile& p = profiles[currentProfileIdx];
   uint16_t r = 0;
 
-  // Startup guard (15s)
-  if ((millis() - bootMs) < 15000UL) return 0;
+  // Startup guard (8s)
+  if ((millis() - bootMs) < 8000UL) return 0;
 
   // Fail-safe: alert if climate sensor is disconnected/stale
   if (!validDht()) {
     r |= R_SENSOR;
   } else {
-    float effMax = !isnan(tempBase) ? fminf(p.tempMax, tempBase + tempBandC) : p.tempMax;
-    float effMin = !isnan(tempBase) ? fmaxf(p.tempMin, tempBase - tempBandC) : p.tempMin;
+    float effMax = effTempMax(p);
+    float effMin = effTempMin(p);
     float hTemp = (currentReasons & R_TEMP_HI) ? 0.5f : 0.0f;
     float lTemp = (currentReasons & R_TEMP_LO) ? 0.5f : 0.0f;
     float hHum  = (currentReasons & R_HUM_HI)  ? 2.0f : 0.0f;
     if (lastTemp > (effMax - hTemp)) r |= R_TEMP_HI;
     if (lastTemp < (effMin + lTemp)) r |= R_TEMP_LO;
     if (lastHum >= (p.humMax - hHum)) r |= R_HUM_HI;
+  }
+
+  // Fail-safe: alert if MQ135 gas sensor is disconnected/shorted after 30s
+  if ((millis() - bootMs) > 30000UL && !validGas()) {
+    r |= R_SENSOR;
   }
 
   // Shelf-life consumption alerts
@@ -714,21 +736,32 @@ AlertLevel levelFromReasons(uint16_t r) {
   bool climate = r & (R_TEMP_HI | R_HUM_HI);
   if (r & (R_GAS_CRIT | R_SHELF_CRIT)) return ALERT_CRIT;
   if (gasAny && climate) return ALERT_CRIT;
-  if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE)) return ALERT_WARN;
+  if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE | R_SENSOR)) return ALERT_WARN;
   return ALERT_NONE;
 }
 
 bool hasFreshCloudDecision() {
-  return cloudDec.valid &&
-         cloudDec.cfgVersion == cfgVersion &&
-         (millis() - cloudDec.receivedMs) < DECISION_TTL_MS;
+  bool fresh = false;
+  xSemaphoreTake(jsonMutex, portMAX_DELAY);
+  fresh = cloudDec.valid &&
+          cloudDec.cfgVersion == cfgVersion &&
+          (millis() - cloudDec.receivedMs) < DECISION_TTL_MS;
+  xSemaphoreGive(jsonMutex);
+  return fresh;
 }
 
 void syncEffectiveAlert(AlertLevel newLocal) {
   AlertLevel oldEffective = currentAlert;
   localAlert = newLocal;
-  // Hardware alert strictly follows real local sensor changes (cloud only provides analysis/shelf-life text)
-  currentAlert = localAlert;
+  uint8_t cLvl = 0;
+  if (hasFreshCloudDecision()) {
+    xSemaphoreTake(jsonMutex, portMAX_DELAY);
+    cLvl = cloudDec.level;
+    xSemaphoreGive(jsonMutex);
+  }
+  // Cloud can raise NONE -> WARN, while local CRIT is never silenced
+  if (localAlert == ALERT_NONE && cLvl >= 1) currentAlert = ALERT_WARN;
+  else currentAlert = localAlert;
 
   if (currentAlert > oldEffective) {
     alertDismissed = false;
@@ -780,17 +813,24 @@ void updateAlertState() {
   if (alarmMuted && currentAlert == ALERT_WARN && cfg.autoUnmuteMin > 0 &&
       muteSinceMs > 0 && (millis() - muteSinceMs) > (unsigned long)cfg.autoUnmuteMin * 60000UL) {
     alarmMuted = false;
+    autoMuteDone = false;
+    alertStartedMs = millis();
   }
 }
 
 uint8_t computeLocalRiskPct() {
   if (!validDht() && !validGas()) return 0;
-  if (hasFreshCloudDecision()) return cloudDec.riskPct;
+  if (hasFreshCloudDecision()) {
+    xSemaphoreTake(jsonMutex, portMAX_DELAY);
+    uint8_t cp = cloudDec.riskPct;
+    xSemaphoreGive(jsonMutex);
+    return cp;
+  }
   const Profile& p = profiles[currentProfileIdx];
   float r = consumedFrac * 40.0f + (validGas() ? gasSpoilFrac() * 55.0f : 0.0f);
   if (validDht()) {
-    float effMax = !isnan(tempBase) ? fminf(p.tempMax, tempBase + tempBandC) : p.tempMax;
-    float effMin = !isnan(tempBase) ? fmaxf(p.tempMin, tempBase - tempBandC) : p.tempMin;
+    float effMax = effTempMax(p);
+    float effMin = effTempMin(p);
     if (lastTemp > effMax) r += fminf(45.0f, (lastTemp - effMax) * 10.0f);
     if (lastTemp < effMin) r += fminf(40.0f, (effMin - lastTemp) * 10.0f);
     if (lastHum >= p.humMax) r += 20.0f;
@@ -971,11 +1011,11 @@ void drawPageHome() {
 
   // Row of 3 mini metrics (inverted only if out of range)
   bool ok = validDht();
-  float effMax = !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
-  float effMin = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;
+  float effMax = effTempMax(p);
+  float effMin = effTempMin(p);
   bool tBad = ok && (lastTemp > effMax || lastTemp < effMin);
   bool hBad = ok && (lastHum >= p.humMax);
-  bool gBad = !isProvisional() && (lastRatio < p.ratioWarn);
+  bool gBad = sessionCalibrated && !isProvisional() && (lastRatio < p.ratioWarn);
 
   u8g2.setFont(u8g2_font_5x7_tf);
   if (ok) snprintf(buf, sizeof(buf), "T %.1fC", lastTemp); else strlcpy(buf, "T --.-", sizeof(buf));
@@ -988,7 +1028,7 @@ void drawPageHome() {
   u8g2.drawStr(46, 38, buf);
   u8g2.setDrawColor(1);
 
-  const char* gTxt = gBad ? "GAS !" : (gasConfidence < 0.80f ? "GAS ~" : "GAS OK");
+  const char* gTxt = !sessionCalibrated ? "GAS OFF" : (gBad ? "GAS !" : (gasConfidence < 0.80f ? "GAS ~" : "GAS OK"));
   if (gBad) { u8g2.drawBox(82, 29, 45, 11); u8g2.setDrawColor(0); }
   u8g2.drawStr(84, 38, gTxt);
   u8g2.setDrawColor(1);
@@ -1112,7 +1152,7 @@ void drawBootCropMenu() {
   u8g2.setDrawColor(1);
   for (uint8_t i = 0; i < MAX_PROFILES; i++) {
     int y = 23 + i * 10;
-    if (i == currentProfileIdx) {
+    if (i == menuSel) {
       u8g2.drawBox(4, y - 8, 120, 10);
       u8g2.setDrawColor(0);
       u8g2.drawStr(8, y, profiles[i].name);
@@ -1582,6 +1622,7 @@ void refreshStatusJson() {
   s["temp_band"] = rnd(tempBandC, 1);
   s["storage_mode"] = storageModeActive;
   s["target_days"] = targetStorageDays;
+  s["gas_monitoring"] = sessionCalibrated;
   s["vout"] = rnd(lastVout, 3);
   s["rs_kohm"] = rnd(lastRs, 2);
   s["rs_base"] = rnd(rsCleanAir, 2);
@@ -1720,6 +1761,18 @@ void wsServerEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
   }
 }
 
+void queuePendingCmd(const String& msg) {
+  xSemaphoreTake(jsonMutex, portMAX_DELAY);
+  if (cmdRxCount >= CMD_RX_CAP) {
+    cmdRxHead = (cmdRxHead + 1) % CMD_RX_CAP;
+    cmdRxCount--;
+  }
+  pendingCmdRing[cmdRxTail] = msg;
+  cmdRxTail = (cmdRxTail + 1) % CMD_RX_CAP;
+  cmdRxCount++;
+  xSemaphoreGive(jsonMutex);
+}
+
 void handleCloudMessage(const String& msg) {
   JsonDocument d;
   if (deserializeJson(d, msg)) return;
@@ -1735,10 +1788,7 @@ void handleCloudMessage(const String& msg) {
     strlcpy(cloudDec.msg2, d["msg2"] | "", sizeof(cloudDec.msg2));
     xSemaphoreGive(jsonMutex);
   } else if (!strcmp(t, "command") || d["cmd"].is<const char*>()) {
-    xSemaphoreTake(jsonMutex, portMAX_DELAY);
-    pendingCmd = msg;
-    pendingFlag = true;
-    xSemaphoreGive(jsonMutex);
+    queuePendingCmd(msg);
   }
 }
 
@@ -1886,9 +1936,7 @@ void netTask(void*) {
       String resp = http.getString();
       resp.trim();
       if (resp.length() > 1 && resp.indexOf("\"cmd\"") >= 0 && (resp[0] == '{' || resp[0] == '[')) {
-        xSemaphoreTake(jsonMutex, portMAX_DELAY);
-        pendingCmd = resp; pendingFlag = true;
-        xSemaphoreGive(jsonMutex);
+        queuePendingCmd(resp);
       }
     } else {
       backendState = 2;
@@ -1960,12 +2008,24 @@ bool wakeConsumed() {
   return false;
 }
 
+void confirmCrop() {
+  if (menuSel != currentProfileIdx) {
+    setProfile(menuSel, SRC_MANUAL);
+  } else {
+    tempBase = NAN;
+    sessionCalibrated = false;
+    bootStage = STAGE_CALIB_PROMPT;
+    bootStageMs = millis();
+    saveBatch();
+  }
+}
+
 // BTN1 (GPIO 25): Short = Page / Dismiss Alert / Menu Next | Long = Select Crop
 void onNavShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
   if (bootStage == STAGE_CROP_MENU) {
-    currentProfileIdx = (currentProfileIdx + 1) % MAX_PROFILES;
+    menuSel = (menuSel + 1) % MAX_PROFILES;
     bootStageMs = millis();
     renderUI();
     return;
@@ -1989,7 +2049,7 @@ void onNavLong() {
   startBeep(120);
   if (wakeConsumed()) { renderUI(); return; }
   if (bootStage == STAGE_CROP_MENU) {
-    setProfile(currentProfileIdx, SRC_MANUAL);
+    confirmCrop();
     renderUI();
     return;
   }
@@ -2004,7 +2064,7 @@ void onActShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
   if (bootStage == STAGE_CROP_MENU) {
-    setProfile(currentProfileIdx, SRC_MANUAL);
+    confirmCrop();
     renderUI();
     return;
   }
@@ -2088,6 +2148,16 @@ void setup() {
   analogSetPinAttenuation(MQ135_PIN, ADC_11db);
 
   loadAll();
+  menuSel = currentProfileIdx;
+
+#if ESP_IDF_VERSION_MAJOR >= 5
+  esp_task_wdt_config_t wdtCfg = { .timeout_ms = 15000, .idle_core_mask = 0, .trigger_panic = true };
+  esp_task_wdt_reconfigure(&wdtCfg);
+  esp_task_wdt_add(NULL);
+#else
+  esp_task_wdt_init(15, true);
+  esp_task_wdt_add(NULL);
+#endif
 
   Wire.begin(21, 22);
   Wire.setClock(400000);
@@ -2128,6 +2198,7 @@ void setup() {
 }
 
 void loop() {
+  esp_task_wdt_reset();
   unsigned long now = millis();
 
   // ---- manual controls (polled first for zero latency) ----
@@ -2140,11 +2211,19 @@ void loop() {
   wsServer.loop();
   pollSerialCommands();
 
-  if (pendingFlag) {
+  for (;;) {
     String cmd;
+    bool hasCmd = false;
     xSemaphoreTake(jsonMutex, portMAX_DELAY);
-    cmd = pendingCmd; pendingCmd = ""; pendingFlag = false;
+    if (cmdRxCount > 0) {
+      cmd = pendingCmdRing[cmdRxHead];
+      pendingCmdRing[cmdRxHead] = "";
+      cmdRxHead = (cmdRxHead + 1) % CMD_RX_CAP;
+      cmdRxCount--;
+      hasCmd = true;
+    }
     xSemaphoreGive(jsonMutex);
+    if (!hasCmd) break;
     processBody(cmd, SRC_CLOUD, true, nullptr);
   }
   if (profilesRequested) {
