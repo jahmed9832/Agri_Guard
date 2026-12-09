@@ -43,6 +43,9 @@ export default function HomeScreen() {
   const historyByDevice = useAppStore((s) => s.historyByDevice);
 
   const [refreshing, setRefreshing] = useState(false);
+  const [cmdBanner, setCmdBanner] = useState<string | null>(null);
+  const ingestTelemetry = useAppStore((s) => s.ingestTelemetry);
+  const ingestDecision = useAppStore((s) => s.ingestDecision);
 
   const loadDevices = async () => {
     setRefreshing(true);
@@ -53,6 +56,69 @@ export default function HomeScreen() {
       }
       const list = await api.listDevices();
       setDevices(list);
+      for (const d of list) {
+        const lat = await api.getLatest(d.id).catch(() => null);
+        if (lat?.telemetry) {
+          ingestTelemetry(d.id, {
+            id: d.id,
+            name: d.name,
+            fw: d.fw,
+            seq: 0,
+            cfg_version: d.cfg_version,
+            profile: {
+              idx: d.active_profile_idx,
+              code: lat.telemetry.profile_code || 'VEG',
+              name: lat.telemetry.profile_code || 'VEG',
+              ratio_warn: 0.85,
+              ratio_crit: 0.65,
+              temp_max: 28,
+              temp_min: 1,
+              hum_max: 90,
+              shelf_ref_h: 48,
+              q10: 2.5,
+            },
+            sensors: {
+              temp_c: lat.telemetry.temp_c,
+              hum_pct: lat.telemetry.hum_pct,
+              dew_c: null,
+              ratio: lat.telemetry.ratio ?? 1.0,
+              drop_per_min: 0,
+              nh3_ppm: lat.telemetry.nh3_ppm ?? 0,
+              warmup_s: 0,
+              gas_confidence: lat.telemetry.gas_conf ?? 1.0,
+            },
+            shelf: {
+              consumed_pct: lat.telemetry.shelf_consumed ?? 0,
+              remaining_h: lat.telemetry.remaining_h ?? 48,
+              remaining_txt: `${Math.round(lat.telemetry.remaining_h ?? 48)}h`,
+              speed_x: 1,
+              batch_s: 0,
+            },
+            alert: { level: lat.decision?.level ?? 0, text: lat.decision?.msg ?? 'ALL GOOD', sub: lat.decision?.msg2 ?? '', muted: false, reasons: [] },
+            control: { last_src: 'CLOUD', locked: false, screen_on: true, page: 0, calibrating: false, buzzer_en: true },
+          });
+        }
+        if (lat?.decision) {
+          ingestDecision({
+            type: 'decision',
+            device_id: d.id,
+            ts: Math.floor(Date.now() / 1000),
+            seq_ref: 0,
+            level: lat.decision.level,
+            risk: lat.decision.risk,
+            remaining_h: lat.decision.remaining_h,
+            confidence: 0.9,
+            msg: lat.decision.msg,
+            msg2: lat.decision.msg2,
+            advice_en: '',
+            advice_bn: '',
+            reasons: [],
+            model: lat.decision.model,
+            model_kind: 'gbdt+q10',
+            synthetic: lat.decision.synthetic,
+          });
+        }
+      }
     } catch {}
     setRefreshing(false);
   };
@@ -85,8 +151,9 @@ export default function HomeScreen() {
   const pLastMs = primary ? lastSeenByDevice[primary.id] : undefined;
   const pSecAgo = pLastMs ? Math.max(0, Math.round((Date.now() - pLastMs) / 1000)) : null;
 
-  const quickCmd = async (cmd: string, payload: Record<string, any> = {}) => {
+  const quickCmd = async (cmd: string, payload: Record<string, any> = {}, label?: string) => {
     if (!primary) return;
+    setCmdBanner(`Sending ${label || cmd}...`);
     try {
       if (localMode) {
         await api.localSendCmd(localIp, deviceKey, { cmd, ...payload });
@@ -94,7 +161,10 @@ export default function HomeScreen() {
         await api.sendCommand(primary.id, cmd, payload);
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setCmdBanner(`✓ ${label || cmd} sent to ${primary.name}`);
+      setTimeout(() => setCmdBanner(null), 3000);
     } catch (e: any) {
+      setCmdBanner(null);
       Alert.alert('Command Error', e.message);
     }
   };
@@ -230,19 +300,56 @@ export default function HomeScreen() {
               theme={theme}
             />
 
+            {/* Crop Quick Selector */}
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('control.select_crop')}</Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {[
+                  { idx: 0, code: 'VEG', label: '🥬 VEG' },
+                  { idx: 1, code: 'FRUIT', label: '🥭 FRUIT' },
+                  { idx: 2, code: 'MILK', label: '🥛 MILK' },
+                  { idx: 3, code: 'GRAIN', label: '🌾 GRAIN' },
+                ].map((c) => {
+                  const active = (pTel?.profile?.code ?? 'VEG') === c.code;
+                  return (
+                    <Pressable
+                      key={c.code}
+                      style={[
+                        styles.cropBtn,
+                        {
+                          backgroundColor: active ? Brand.green : theme.cardAlt,
+                          borderColor: active ? Brand.green : theme.border,
+                        },
+                      ]}
+                      onPress={() => quickCmd('set_profile', { idx: c.idx }, `Crop: ${c.code}`)}
+                    >
+                      <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+                        {c.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
             {/* Quick Actions Grid */}
             <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <Text style={[styles.sectionTitle, { color: theme.text }]}>Quick Actions</Text>
+              {cmdBanner && (
+                <Text style={{ color: Brand.green, fontWeight: '800', fontSize: 12, marginBottom: 8 }}>
+                  {cmdBanner}
+                </Text>
+              )}
               <View style={styles.actionsGrid}>
                 <Pressable style={[styles.actionBtn, { backgroundColor: Brand.green }]} onPress={() => router.push(`/device/${primary.id}`)}>
                   <Activity size={16} color="#FFFFFF" />
                   <Text style={styles.actionTxtWhite}>Full Monitor & Analysis</Text>
                 </Pressable>
-                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('calibrate')}>
+                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('calibrate', {}, 'Calibrate Room')}>
                   <Sliders size={16} color={theme.text} />
                   <Text style={[styles.actionTxt, { color: theme.text }]}>Calibrate Room</Text>
                 </Pressable>
-                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('mute', { value: !(pTel?.alert?.muted ?? false) })}>
+                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('mute', { value: !(pTel?.alert?.muted ?? false) }, pTel?.alert?.muted ? 'Unmute' : 'Mute')}>
                   <VolumeX size={16} color={theme.text} />
                   <Text style={[styles.actionTxt, { color: theme.text }]}>{pTel?.alert?.muted ? t('detail.unmute') : t('detail.mute')}</Text>
                 </Pressable>
@@ -324,6 +431,7 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 15, fontWeight: '800', marginBottom: 10 },
   actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   actionBtn: { width: '48%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 12, paddingHorizontal: 8, borderRadius: 12 },
+  cropBtn: { flex: 1, paddingVertical: 10, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   actionTxtWhite: { color: '#FFFFFF', fontWeight: '800', fontSize: 12, flexShrink: 1 },
   actionTxt: { fontWeight: '800', fontSize: 12, flexShrink: 1 },
   fab: {

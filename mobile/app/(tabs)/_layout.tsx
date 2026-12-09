@@ -41,15 +41,13 @@ export default function TabLayout() {
       <Tabs.Screen
         name="alerts"
         options={{
-          title: t('tabs.alerts'),
-          tabBarIcon: ({ color, size }) => <Bell color={color} size={size} />,
+          href: null,
         }}
       />
       <Tabs.Screen
         name="batches"
         options={{
-          title: t('tabs.batches'),
-          tabBarIcon: ({ color, size }) => <Package color={color} size={size} />,
+          href: null,
         }}
       />
       <Tabs.Screen

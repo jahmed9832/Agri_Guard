@@ -69,10 +69,13 @@ export function useRealtimeSocket() {
               Haptics.notificationAsync(
                 msg.level >= 2 ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Warning
               ).catch(() => {});
+              const riskPct = Math.round((msg.risk || 0) * 100);
+              const badge = msg.level >= 2 ? '🚨 CRITICAL' : '⚠️ WATCH';
               Notifications.scheduleNotificationAsync({
                 content: {
-                  title: `${msg.device_id}: ${msg.msg}`,
-                  body: msg.advice_bn || msg.advice_en,
+                  title: `AgriGuard ${badge} • ${msg.msg} (${riskPct}%)`,
+                  body: `${msg.advice_bn || msg.advice_en} (Est: ~${Math.round(msg.remaining_h || 0)}h left)`,
+                  color: '#16A34A',
                 },
                 trigger: null,
               }).catch(() => {});

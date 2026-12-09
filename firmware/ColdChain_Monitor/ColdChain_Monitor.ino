@@ -93,8 +93,8 @@ constexpr uint32_t PROVISIONAL_S      = 10;     // 0..10s: provisional fast-drop
 constexpr uint32_t STABILIZE_S        = 30;     // 10..30s: confidence ramps 0.5 -> 1.0
 constexpr float    PROVISIONAL_DROP   = 0.25f;  // large drop from boot ratio triggers alert
 constexpr float    RATE_WARN_PER_MIN  = 0.12f;  // massive rapid gas drop only
-constexpr uint8_t  ESCALATE_S         = 1;      // fast 1-tick (0.5-1s) alert escalation
-constexpr uint8_t  CLEAR_S            = 2;      // fast 2-tick recovery when gas/heat clears
+constexpr uint8_t  ESCALATE_S         = 1;      // fast 1-tick alert escalation
+constexpr uint8_t  CLEAR_S            = 1;      // fast 1-tick recovery when gas/heat clears
 constexpr uint8_t  CAL_STEPS          = 20;
 constexpr uint32_t DHT_STALE_MS       = 30000;
 constexpr uint32_t DECISION_TTL_MS    = 15000;
@@ -644,18 +644,18 @@ uint16_t computeReasons() {
   const Profile& p = profiles[currentProfileIdx];
   uint16_t r = 0;
 
-  // Never auto-trigger alerts during first 15s of boot or if neither sensor has a valid reading
+  // Never auto-trigger alerts during first 15s of boot, if no sensor, or before room calibration
   if ((millis() - bootMs) < 15000UL) return 0;
   if (!validDht() && !validGas()) return 0;
+  if (!sessionCalibrated) return 0;
 
   if (validGas()) {
     if (isProvisional()) {
-      // Quick-start provisional: only large sudden drop from boot sample
       if (bootFirstRatio > 0.30f && (bootFirstRatio - lastRatio) > PROVISIONAL_DROP) r |= R_RATE;
     } else {
       if (lastRatio < p.ratioCrit) r |= R_GAS_CRIT;
       else if (lastRatio < p.ratioWarn) r |= R_GAS_WARN;
-      if (rateCount >= 7 && ratioDropPerMin > RATE_WARN_PER_MIN && lastRatio < 0.95f) r |= R_RATE;
+      if (rateCount >= 5 && ratioDropPerMin > RATE_WARN_PER_MIN && lastRatio < 0.92f) r |= R_RATE;
     }
   }
 
@@ -667,11 +667,6 @@ uint16_t computeReasons() {
     if (lastHum >= p.humMax)  r |= R_HUM_HI;
   }
 
-  if (validDht() || validGas()) {
-    float pct = consumedFrac * 100.0f;
-    if (pct >= cfg.shelfCritPct) r |= R_SHELF_CRIT;
-    else if (pct >= cfg.shelfWarnPct) r |= R_SHELF_WARN;
-  }
   return r;
 }
 
@@ -984,22 +979,20 @@ void drawPageDetail() {
   }
 }
 
-void drawAlertIcon(int x, int y) {
+void drawAlertIcon(int x, int y, bool inverted) {
   uint16_t r = currentReasons;
   if (r & (R_TEMP_HI | R_TEMP_LO)) {
-    // Thermometer icon
-    u8g2.drawFrame(x + 5, y + 1, 6, 12);
-    u8g2.drawDisc(x + 8, y + 14, 4);
+    u8g2.drawFrame(x + 4, y + 1, 5, 11);
+    u8g2.drawDisc(x + 6, y + 13, 3);
   } else if (r & R_HUM_HI) {
-    // Droplet icon
-    u8g2.drawTriangle(x + 8, y + 1, x + 3, y + 11, x + 13, y + 11);
-    u8g2.drawDisc(x + 8, y + 12, 5);
+    u8g2.drawTriangle(x + 6, y + 1, x + 2, y + 10, x + 10, y + 10);
+    u8g2.drawDisc(x + 6, y + 11, 4);
   } else {
-    // Warning triangle with !
-    u8g2.drawTriangle(x + 8, y + 1, x + 1, y + 16, x + 15, y + 16);
-    u8g2.setDrawColor(currentAlert == ALERT_CRIT && ((millis() / 250) % 2 == 0) ? 1 : 0);
-    u8g2.drawBox(x + 7, y + 6, 2, 5);
-    u8g2.drawBox(x + 7, y + 13, 2, 2);
+    u8g2.drawTriangle(x + 7, y + 1, x + 1, y + 14, x + 13, y + 14);
+    u8g2.setDrawColor(inverted ? 1 : 0);
+    u8g2.drawBox(x + 6, y + 5, 2, 4);
+    u8g2.drawBox(x + 6, y + 11, 2, 2);
+    u8g2.setDrawColor(inverted ? 0 : 1);
   }
 }
 
@@ -1009,7 +1002,7 @@ void drawAlertScreen() {
   fmtDuration(remainingH, dur, sizeof(dur));
   const Profile& p = profiles[currentProfileIdx];
 
-  bool invert = (currentAlert == ALERT_CRIT) && (((millis() / 250) % 2) == 0);
+  bool invert = (currentAlert == ALERT_CRIT) && (((millis() / 300) % 2) == 0);
   if (invert) {
     u8g2.setDrawColor(1);
     u8g2.drawBox(0, 0, 128, 64);
@@ -1018,12 +1011,12 @@ void drawAlertScreen() {
     u8g2.setDrawColor(1);
   }
 
-  drawAlertIcon(4, 4);
-  u8g2.setFont(u8g2_font_helvB10_tf);
-  u8g2.drawStr(24, 18, msg);
+  drawAlertIcon(3, 4, invert);
+  u8g2.setFont(u8g2_font_7x13B_tf);
+  u8g2.drawStr(21, 17, msg);
 
   u8g2.setFont(u8g2_font_6x10_tf);
-  drawCentered(37, msg2);
+  drawCentered(35, msg2);
 
   u8g2.drawHLine(4, 45, 120);
   u8g2.setFont(u8g2_font_5x7_tf);
@@ -1134,11 +1127,14 @@ void setProfile(uint8_t idx, CmdSrc src) {
   sessionCalibrated = false;
   tempBase = NAN;
   resetBatch();
-  localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
+  currentAlert = ALERT_NONE; localAlert = ALERT_NONE; escCnt = clearCnt = 0;
+  alertStartedMs = 0; alarmMuted = false; alertDismissed = false;
   cloudDec.valid = false;
   saveBatch();
   saveSettings();
-  showToast("CARGO PROFILE SET", profiles[idx].name);
+  bootStage = STAGE_CALIB_PROMPT;
+  bootStageMs = millis();
+  showToast("CROP SELECTED", profiles[idx].name);
   eventTag = "profile_change";
   pushNow = true;
 }
@@ -1233,8 +1229,9 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
   if (!strcmp(cmd, "get_profiles")) { profilesRequested = true; return true; }
   if (!strcmp(cmd, "mute")) {
     bool v = o["value"] | true;
-    if (v && currentAlert != ALERT_NONE) { alarmMuted = true; muteSinceMs = millis(); }
-    else if (!v) alarmMuted = false;
+    alarmMuted = v;
+    if (v) { muteSinceMs = millis(); alertDismissed = true; }
+    showToast(v ? "ALARM MUTED" : "ALARM UNMUTED", "From app");
     return true;
   }
   if (!strcmp(cmd, "calibrate"))   { startCalibration(src); return true; }
@@ -2097,11 +2094,11 @@ void loop() {
 
     if (!isProvisional() && lastRatio < minRatioSession) minRatioSession = lastRatio;
 
-    if (halfSecCounter % 20 == 0) {
+    if (halfSecCounter % 4 == 0) {
       if (rateCount < 7) rateCount++;
       for (int i = 6; i > 0; i--) rateHist[i] = rateHist[i - 1];
       rateHist[0] = lastRatio;
-      if (rateCount >= 7) ratioDropPerMin = rateHist[6] - lastRatio;
+      if (rateCount >= 5) ratioDropPerMin = (rateHist[4] - lastRatio) * 7.5f;
     }
     if (halfSecCounter % 10 == 0) {
       if (trendCount >= TREND_N) { memmove(trend, trend + 1, TREND_N - 1); trendCount = TREND_N - 1; }

@@ -106,7 +106,7 @@ def compute_baseline_decision(
             reasons.append(ReasonOut(code="GAS_CRIT", weight=0.95, detail=f"Gas ratio {s.ratio:.2f} < crit {p.ratio_crit:.2f}"))
         elif s.ratio < p.ratio_warn:
             reasons.append(ReasonOut(code="GAS_WARN", weight=0.65, detail=f"Gas ratio {s.ratio:.2f} < warn {p.ratio_warn:.2f}"))
-        if s.drop_per_min > 0.08 and s.ratio < 0.95:
+        if s.drop_per_min > 0.12 and s.ratio < 0.92:
             reasons.append(ReasonOut(code="GAS_RISING_FAST", weight=0.55, detail=f"Drop {s.drop_per_min:.3f}/min"))
     elif s.ratio < p.ratio_crit:
         reasons.append(ReasonOut(code="GAS_CRIT", weight=0.85, detail=f"Provisional critical gas ratio {s.ratio:.2f}"))
