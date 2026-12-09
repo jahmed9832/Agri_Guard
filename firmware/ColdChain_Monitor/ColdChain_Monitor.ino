@@ -137,18 +137,14 @@ struct Profile {
   float q10;
 };
 
-constexpr uint8_t MAX_PROFILES = 8;
+constexpr uint8_t MAX_PROFILES = 4;
 
 const Profile DEFAULT_PROFILES[MAX_PROFILES] = {
   // code     name            rWarn  rCrit  tMax   tMin   hMax   shelfH  q10
-  { "VEG",    "LEAFY VEG",    0.85f, 0.65f, 28.0f,  1.0f, 90.0f,  48.0f, 2.5f },
+  { "VEG",    "VEGETABLE",    0.85f, 0.65f, 28.0f,  1.0f, 90.0f,  48.0f, 2.5f },
   { "FRUIT",  "FRUITS",       0.88f, 0.68f, 26.0f,  8.0f, 82.0f,  96.0f, 2.3f },
-  { "GRAIN",  "GRAIN/PULSE",  0.86f, 0.68f, 30.0f,  5.0f, 65.0f, 720.0f, 1.8f },
   { "MILK",   "MILK/LIQUID",  0.90f, 0.72f, 10.0f,  1.0f, 80.0f,   5.0f, 3.0f },
-  { "FISH",   "FISH",         0.90f, 0.72f,  6.0f, -3.0f, 95.0f,  10.0f, 3.0f },
-  { "TOMATO", "TOMATO",       0.88f, 0.68f, 28.0f, 10.0f, 90.0f, 168.0f, 2.2f },
-  { "MANGO",  "MANGO",        0.87f, 0.67f, 28.0f, 10.0f, 88.0f, 120.0f, 2.3f },
-  { "CUSTOM", "CUSTOM",       0.85f, 0.65f, 28.0f,  0.0f, 90.0f,  48.0f, 2.5f }
+  { "GRAIN",  "GRAIN",        0.86f, 0.68f, 30.0f,  5.0f, 65.0f, 720.0f, 1.8f }
 };
 
 struct Settings {
@@ -1220,15 +1216,21 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     if (en && !o["target_temp"].isNull()) {
       tempBase = o["target_temp"].as<float>();
       tempBandC = o["band_c"] | 2.0f;
+      sessionCalibrated = true;
+      if (!o["hum_max"].isNull()) profiles[currentProfileIdx].humMax = o["hum_max"].as<float>();
+      if (!o["ratio_warn"].isNull()) profiles[currentProfileIdx].ratioWarn = o["ratio_warn"].as<float>();
+      if (!o["ratio_crit"].isNull()) profiles[currentProfileIdx].ratioCrit = o["ratio_crit"].as<float>();
+      saveProfiles();
     } else if (!en) {
       tempBase = NAN;
+      sessionCalibrated = false;
     }
     cfgVersion++;
     saveSettings();
     char sub[24];
     if (en && !isnan(tempBase)) snprintf(sub, sizeof(sub), "%ud @ %.1fC", (unsigned)targetStorageDays, tempBase);
     else strlcpy(sub, "Normal crop limits", sizeof(sub));
-    showToast(en ? "STORAGE MODE ON" : "STORAGE MODE OFF", sub);
+    showToast(en ? "IDEAL MODE ON" : "IDEAL MODE OFF", sub);
     eventTag = "storage_mode";
     return true;
   }

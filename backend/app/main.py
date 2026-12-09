@@ -133,11 +133,16 @@ async def ws_device(
 
 
 @app.websocket("/ws/app")
-async def ws_app(ws: WebSocket, token: str = Query(...), device_id: str | None = Query(default=None)):
-    payload = decode_token(token)
-    if not payload or "sub" not in payload:
-        await ws.close(code=4001)
-        return
+async def ws_app(
+    ws: WebSocket,
+    token: str | None = Query(default=None),
+    device_id: str | None = Query(default=None),
+):
+    if token:
+        payload = decode_token(token)
+        if not payload or "sub" not in payload:
+            await ws.close(code=4001)
+            return
     await ws.accept()
     sub = {device_id} if device_id else None
     await ws_hub.register_app(ws, sub)

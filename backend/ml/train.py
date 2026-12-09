@@ -29,7 +29,7 @@ def load_csv(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]
 
 def train_and_register(
     data_csv: Path = SYNTH_CSV,
-    version: str = "1.0.0-synth",
+    version: str = "1.1.0-synth",
     synthetic: bool = True,
 ) -> Path:
     if not data_csv.exists():

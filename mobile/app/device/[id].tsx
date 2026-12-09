@@ -14,6 +14,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '../../src/api/client';
 import { ShelfRing } from '../../src/components/ShelfRing';
 import { StatusBadge } from '../../src/components/StatusBadge';
@@ -28,6 +29,7 @@ export default function DeviceDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const deviceId = String(id);
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
 
   const darkMode = useAppStore((s) => s.darkMode);
   const theme = darkMode ? DarkTheme : LightTheme;
@@ -109,14 +111,18 @@ export default function DeviceDetailScreen() {
     }
   };
 
-  const handleStartSession = async () => {
+  const handleStartIdealMode = async () => {
     const days = Math.max(0.5, parseFloat(targetDays) || 3);
     try {
-      const res = await api.startSession(deviceId, selectedCrop, days, true);
+      const res = await api.startStorageMode(deviceId, selectedCrop, days, true);
       setSafeRec(res.recommendation);
-      Alert.alert(t('control.start_session'), res.prompt || 'Session started!');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      Alert.alert(
+        'Ideal Mode Active',
+        `Auto-calibrated for ${selectedCrop} (${days}d): Temp <= ${res.recommendation.recommended_temp_c}°C, Hum < ${res.recommendation.recommended_hum_max}%`
+      );
     } catch (e: any) {
-      Alert.alert('Session Error', e.message);
+      Alert.alert('Ideal Mode Error', e.message);
     }
   };
 
@@ -163,7 +169,7 @@ export default function DeviceDetailScreen() {
         ))}
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
+      <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 24) + 20 }}>
         {tab === 'live' && (
           <>
             <View style={[styles.card, styles.heroRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -321,7 +327,7 @@ export default function DeviceDetailScreen() {
               <Text style={[styles.h3, { color: theme.text }]}>{t('control.start_session')}</Text>
               <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 8 }}>{t('control.select_crop')}</Text>
               <View style={styles.cropGrid}>
-                {(profiles.length ? profiles : [{ code: 'VEG' }, { code: 'FRUIT' }, { code: 'GRAIN' }, { code: 'MILK' }, { code: 'FISH' }, { code: 'TOMATO' }, { code: 'MANGO' }, { code: 'CUSTOM' }] as any[]).map((p) => (
+                {(profiles.length ? profiles : [{ code: 'VEG' }, { code: 'FRUIT' }, { code: 'MILK' }, { code: 'GRAIN' }] as any[]).map((p) => (
                   <Pressable
                     key={p.code}
                     style={[
@@ -352,14 +358,17 @@ export default function DeviceDetailScreen() {
                 <Pressable style={[styles.btnOutline, { borderColor: Brand.green, flex: 1 }]} onPress={handleCheckSafeTemp}>
                   <Text style={{ color: Brand.green, fontWeight: '700', fontSize: 12 }}>{t('control.check_safe_temp')}</Text>
                 </Pressable>
-                <Pressable style={[styles.btn, { flex: 1 }]} onPress={handleStartSession}>
-                  <Text style={[styles.btnTxt, { fontSize: 12 }]}>{t('control.start_and_calib')}</Text>
+                <Pressable style={[styles.btn, { flex: 1 }]} onPress={handleStartIdealMode}>
+                  <Text style={[styles.btnTxt, { fontSize: 12 }]}>Auto-Calibrate Ideal Mode</Text>
                 </Pressable>
               </View>
 
               {safeRec && (
-                <View style={{ marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: theme.freshBg }}>
-                  <Text style={{ color: Brand.greenDark, fontWeight: '700', fontSize: 13 }}>
+                <View style={{ marginTop: 10, padding: 12, borderRadius: 12, backgroundColor: theme.freshBg }}>
+                  <Text style={{ color: Brand.greenDark, fontWeight: '800', fontSize: 13 }}>
+                    Ideal Limits ({safeRec.target_days}d): Temp ≤ {safeRec.recommended_temp_c}°C • Hum &lt; {safeRec.recommended_hum_max}% • Gas ≥ {safeRec.recommended_ratio_warn}
+                  </Text>
+                  <Text style={{ color: Brand.greenDark, fontSize: 12, marginTop: 4 }}>
                     {language === 'bn' ? safeRec.advice_bn : safeRec.advice_en}
                   </Text>
                 </View>

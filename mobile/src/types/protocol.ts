@@ -132,6 +132,9 @@ export interface StorageRecommendation {
   crop_name: string;
   target_days: number;
   recommended_temp_c: number;
+  recommended_hum_max: number;
+  recommended_ratio_warn: number;
+  recommended_ratio_crit: number;
   temp_min_c: number;
   temp_max_c: number;
   feasible: boolean;

@@ -14,13 +14,11 @@ from ml.features import FEATURE_NAMES, build_feature_row
 SYNTH_CSV = Path(__file__).resolve().parent / "synthetic_samples.csv"
 
 
-def generate_synthetic_dataset(samples_per_crop: int = 400, seed: int = 42, out_path: Path = SYNTH_CSV) -> Path:
+def generate_synthetic_dataset(samples_per_crop: int = 1200, seed: int = 42, out_path: Path = SYNTH_CSV) -> Path:
     rng = np.random.default_rng(seed)
     rows: list[list] = []
 
     for preset in STANDARD_PRESETS:
-        if preset["code"] == "CUSTOM":
-            continue
         t_min, t_max = preset["temp_min"], preset["temp_max"]
         h_max = preset["hum_max"]
         r_warn, r_crit = preset["ratio_warn"], preset["ratio_crit"]

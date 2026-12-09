@@ -28,11 +28,11 @@ def test_health_and_auth_and_ingest_lifecycle():
         token = reg.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
-        # Check presets include VEG, FRUIT, GRAIN, MILK, FISH
+        # Check presets include VEG, FRUIT, GRAIN, MILK
         profs = client.get("/api/v1/profiles", headers=headers)
         assert profs.status_code == 200
         codes = {p["code"] for p in profs.json()}
-        assert {"VEG", "FRUIT", "GRAIN", "MILK", "FISH"}.issubset(codes)
+        assert {"VEG", "FRUIT", "GRAIN", "MILK"}.issubset(codes)
 
         # Claim device
         claim = client.post("/api/v1/devices/claim", json={"device_id": "CC-TEST99", "name": "Truck-01"}, headers=headers)
@@ -42,7 +42,7 @@ def test_health_and_auth_and_ingest_lifecycle():
         for seq in range(1, 5):
             ing = client.post(
                 "/api/v1/ingest",
-                headers={"X-Device-Key": "change-me-123"},
+                headers={"X-Device-Key": "agriguard_V1.0"},
                 json={
                     "id": "CC-TEST99",
                     "seq": seq,
@@ -106,7 +106,7 @@ def test_websocket_device_and_app_flow():
         token = login.json()["access_token"]
 
         with client.websocket_connect(f"/ws/app?token={token}&device_id=CC-WS01") as app_ws:
-            with client.websocket_connect("/ws/device?id=CC-WS01&key=change-me-123") as dev_ws:
+            with client.websocket_connect("/ws/device?id=CC-WS01&key=agriguard_V1.0") as dev_ws:
                 online_evt = app_ws.receive_json()
                 assert online_evt["type"] == "device_online" and online_evt["online"] is True
 

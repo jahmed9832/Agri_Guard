@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { api } from '../../src/api/client';
+import { AgriLogo } from '../../src/components/AgriLogo';
 import { ShelfRing } from '../../src/components/ShelfRing';
 import { StatusBadge } from '../../src/components/StatusBadge';
 import { useAppStore } from '../../src/store/useAppStore';
@@ -27,6 +28,7 @@ export default function HomeScreen() {
   const localMode = useAppStore((s) => s.localMode);
   const devices = useAppStore((s) => s.devices);
   const setDevices = useAppStore((s) => s.setDevices);
+  const setAuth = useAppStore((s) => s.setAuth);
   const telemetryByDevice = useAppStore((s) => s.telemetryByDevice);
   const decisionByDevice = useAppStore((s) => s.decisionByDevice);
   const lastSeenByDevice = useAppStore((s) => s.lastSeenByDevice);
@@ -34,9 +36,12 @@ export default function HomeScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const loadDevices = async () => {
-    if (!token) return;
     setRefreshing(true);
     try {
+      if (!useAppStore.getState().token) {
+        const guest = await api.guestSession();
+        await setAuth(guest.access_token, guest.user_id, guest.name);
+      }
       const list = await api.listDevices();
       setDevices(list);
     } catch {}
@@ -65,13 +70,21 @@ export default function HomeScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.bg }]}>
-      {/* Connection & Summary Strip */}
+      {/* Brand + Connection + Summary Strip */}
       <View style={[styles.topStrip, { backgroundColor: theme.card, borderColor: theme.border }]}>
-        <View style={styles.connRow}>
-          {wsConnected ? <Wifi size={16} color={Brand.fresh} /> : <WifiOff size={16} color={Brand.watch} />}
-          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
-            {localMode ? t('status.local_mode') : wsConnected ? t('status.online') : t('status.offline')}
-          </Text>
+        <View style={styles.brandRow}>
+          <AgriLogo size={28} />
+          <View style={{ flexShrink: 1 }}>
+            <Text style={[styles.brandName, { color: theme.text }]} numberOfLines={1}>
+              {t('app_name')}
+            </Text>
+            <View style={styles.connRow}>
+              {wsConnected ? <Wifi size={12} color={Brand.fresh} /> : <WifiOff size={12} color={Brand.watch} />}
+              <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 11 }} numberOfLines={1}>
+                {localMode ? t('status.local_mode') : wsConnected ? t('status.online') : t('status.offline')}
+              </Text>
+            </View>
+          </View>
         </View>
         <View style={styles.summaryPills}>
           <Text style={[styles.pill, { backgroundColor: theme.freshBg, color: Brand.fresh }]}>
@@ -86,70 +99,71 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      {!token && !localMode ? (
-        <View style={styles.empty}>
-          <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>{t('onboarding.welcome')}</Text>
-          <Pressable style={styles.cta} onPress={() => router.push('/onboarding')}>
-            <Text style={styles.ctaTxt}>{t('onboarding.login')} / {t('onboarding.pair_title')}</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <FlatList
-          data={sortedDevices}
-          keyExtractor={(item) => item.id}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadDevices} />}
-          contentContainerStyle={{ padding: 14, paddingBottom: 90 }}
-          ListEmptyComponent={
-            <View style={styles.empty}>
-              <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>{t('home.no_devices')}</Text>
-            </View>
-          }
-          renderItem={({ item }) => {
-            const tel = telemetryByDevice[item.id];
-            const dec = decisionByDevice[item.id];
-            const lvl = (dec?.level ?? tel?.alert?.level ?? 0) as 0 | 1 | 2;
-            const lastMs = lastSeenByDevice[item.id];
-            const secAgo = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
+      <FlatList
+        data={sortedDevices}
+        keyExtractor={(item) => item.id}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadDevices} />}
+        contentContainerStyle={{ padding: 14, paddingBottom: 96 }}
+        ListEmptyComponent={
+          <View style={styles.empty}>
+            <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>{t('home.no_devices')}</Text>
+            <Pressable style={styles.cta} onPress={() => router.push('/onboarding')}>
+              <Text style={styles.ctaTxt}>{t('home.add_device')}</Text>
+            </Pressable>
+          </View>
+        }
+        renderItem={({ item }) => {
+          const tel = telemetryByDevice[item.id];
+          const dec = decisionByDevice[item.id];
+          const lvl = (dec?.level ?? tel?.alert?.level ?? 0) as 0 | 1 | 2;
+          const lastMs = lastSeenByDevice[item.id];
+          const secAgo = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
 
-            return (
-              <Pressable
-                style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
-                onPress={() => router.push(`/device/${item.id}`)}
-              >
-                <View style={styles.cardLeft}>
-                  <View style={styles.cardHeader}>
-                    <Text style={[styles.devName, { color: theme.text }]}>{item.name}</Text>
-                    <StatusBadge level={lvl} theme={theme} />
-                  </View>
-                  <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
-                    {tel?.profile?.code ?? 'VEG'} • {item.id}
-                    {secAgo !== null ? ` • ${t('status.last_seen', { sec: secAgo })}` : ''}
+          return (
+            <Pressable
+              style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
+              onPress={() => router.push(`/device/${item.id}`)}
+            >
+              <View style={styles.cardLeft}>
+                <View style={styles.cardHeader}>
+                  <Text style={[styles.devName, { color: theme.text }]} numberOfLines={1}>
+                    {item.name}
                   </Text>
-                  <View style={styles.metricsRow}>
-                    <Text style={[styles.metric, { color: theme.text }]}>
-                      {t('home.temp')}: {tel?.sensors?.temp_c !== null && tel?.sensors?.temp_c !== undefined ? `${tel.sensors.temp_c.toFixed(1)}°C` : '--'}
-                    </Text>
-                    <Text style={[styles.metric, { color: theme.text }]}>
-                      {t('home.hum')}: {tel?.sensors?.hum_pct !== null && tel?.sensors?.hum_pct !== undefined ? `${tel.sensors.hum_pct.toFixed(0)}%` : '--'}
-                    </Text>
-                    <Text style={[styles.metric, { color: theme.text }]}>
-                      {t('home.risk')}: {dec ? `${Math.round(dec.risk * 100)}%` : '--'}
-                    </Text>
-                  </View>
+                  <StatusBadge level={lvl} theme={theme} />
                 </View>
-                <ShelfRing
-                  consumedPct={tel?.shelf?.consumed_pct ?? 0}
-                  remainingTxt={tel?.shelf?.remaining_txt ?? '--'}
-                  level={lvl}
-                  size={84}
-                  textColor={theme.text}
-                  mutedColor={theme.textMuted}
-                />
-              </Pressable>
-            );
-          }}
-        />
-      )}
+                <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
+                  {tel?.profile?.code ?? 'VEG'} • {item.id}
+                  {secAgo !== null ? ` • ${t('status.last_seen', { sec: secAgo })}` : ''}
+                </Text>
+                {dec?.msg2 && (
+                  <Text style={{ color: Brand.green, fontSize: 12, fontWeight: '700', marginTop: 4 }} numberOfLines={1}>
+                    {dec.msg2}
+                  </Text>
+                )}
+                <View style={styles.metricsRow}>
+                  <Text style={[styles.metric, { color: theme.text }]}>
+                    {tel?.sensors?.temp_c !== null && tel?.sensors?.temp_c !== undefined ? `${tel.sensors.temp_c.toFixed(1)}°C` : '--°C'}
+                  </Text>
+                  <Text style={[styles.metric, { color: theme.text }]}>
+                    {tel?.sensors?.hum_pct !== null && tel?.sensors?.hum_pct !== undefined ? `${tel.sensors.hum_pct.toFixed(0)}%` : '--%'}
+                  </Text>
+                  <Text style={[styles.metric, { color: lvl === 2 ? Brand.critical : theme.text }]}>
+                    {t('home.risk')}: {dec ? `${Math.round(dec.risk * 100)}%` : '--'}
+                  </Text>
+                </View>
+              </View>
+              <ShelfRing
+                consumedPct={tel?.shelf?.consumed_pct ?? 0}
+                remainingTxt={tel?.shelf?.remaining_txt ?? '--'}
+                level={lvl}
+                size={84}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+              />
+            </Pressable>
+          );
+        }}
+      />
 
       <Pressable style={styles.fab} onPress={() => router.push('/onboarding')}>
         <Plus color="#FFFFFF" size={28} />
@@ -167,11 +181,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderBottomWidth: 1,
+    gap: 8,
   },
-  connRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  summaryPills: { flexDirection: 'row', gap: 6 },
-  pill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, fontSize: 11, fontWeight: '800', overflow: 'hidden' },
-  empty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 32 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  brandName: { fontSize: 15, fontWeight: '900' },
+  connRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  summaryPills: { flexDirection: 'row', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' },
+  pill: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999, fontSize: 10, fontWeight: '800', overflow: 'hidden' },
+  empty: { paddingTop: 64, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 28 },
   emptyTxt: { fontSize: 15, textAlign: 'center', marginBottom: 16 },
   cta: { backgroundColor: Brand.green, paddingHorizontal: 22, paddingVertical: 14, borderRadius: 14 },
   ctaTxt: { color: '#FFFFFF', fontWeight: '800', fontSize: 15 },
@@ -183,22 +200,23 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     marginBottom: 12,
+    elevation: 1,
   },
-  cardLeft: { flex: 1, paddingRight: 10 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  devName: { fontSize: 17, fontWeight: '800' },
-  metricsRow: { flexDirection: 'row', gap: 10, marginTop: 10, flexWrap: 'wrap' },
+  cardLeft: { flex: 1, paddingRight: 10, flexShrink: 1 },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  devName: { fontSize: 16, fontWeight: '800', flexShrink: 1 },
+  metricsRow: { flexDirection: 'row', gap: 10, marginTop: 8, flexWrap: 'wrap' },
   metric: { fontSize: 13, fontWeight: '700' },
   fab: {
     position: 'absolute',
-    right: 20,
-    bottom: 24,
-    width: 58,
-    height: 58,
-    borderRadius: 29,
+    right: 18,
+    bottom: 18,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: Brand.green,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 5,
+    elevation: 6,
   },
 });

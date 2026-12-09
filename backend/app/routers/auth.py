@@ -33,3 +33,21 @@ def login(body: UserLoginIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid email or password")
     token = create_access_token(user.id, user.email)
     return TokenOut(access_token=token, user_id=user.id, name=user.name, language=user.language)
+
+
+@router.post("/guest", response_model=TokenOut)
+def guest_session(db: Session = Depends(get_db)):
+    email = "guest@agriguard.local"
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        user = User(
+            email=email,
+            name="AgriGuard User",
+            password_hash=hash_password("guest-auto-session"),
+            language="bn",
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    token = create_access_token(user.id, user.email)
+    return TokenOut(access_token=token, user_id=user.id, name=user.name, language=user.language)

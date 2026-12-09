@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-change-this-secret-in-production"
     jwt_algorithm: str = "HS256"
     jwt_expire_min: int = 1440
-    device_default_key: str = "change-me-123"
+    device_default_key: str = "agriguard_V1.0"
     cors_origins: str = "*"
     expo_push_enabled: bool = False
     ml_active_model: str = ""

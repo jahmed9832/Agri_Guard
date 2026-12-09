@@ -88,17 +88,20 @@ def _compute_safe_temp(prof: CropProfile, target_days: float) -> dict:
         "crop_name": prof.name,
         "target_days": target_days,
         "recommended_temp_c": rec_temp,
+        "recommended_hum_max": prof.hum_max,
+        "recommended_ratio_warn": prof.ratio_warn,
+        "recommended_ratio_crit": prof.ratio_crit,
         "temp_min_c": prof.temp_min,
         "temp_max_c": prof.temp_max,
         "feasible": feasible,
         "max_safe_days_at_min_temp": max_days_at_min,
         "advice_en": (
-            f"Keep {prof.name} at <= {rec_temp:.1f}C to store safely for {target_days:g} days."
+            f"Keep {prof.name} at <= {rec_temp:.1f}C, Humidity < {prof.hum_max:.0f}%, Gas >= {prof.ratio_warn:.2f} for {target_days:g} days."
             if feasible
             else f"{prof.name} max safe storage at {prof.temp_min:.1f}C is ~{max_days_at_min} days."
         ),
         "advice_bn": (
-            f"{prof.name} {target_days:g} দিন ভালো রাখতে তাপমাত্রা {rec_temp:.1f}°C বা তার নিচে রাখুন।"
+            f"{prof.name} {target_days:g} দিন ভালো রাখতে তাপমাত্রা ≤ {rec_temp:.1f}°C, আর্দ্রতা < {prof.hum_max:.0f}% ও গ্যাস ≥ {prof.ratio_warn:.2f} রাখুন।"
             if feasible
             else f"{prof.name} সর্বনিম্ন {prof.temp_min:.1f}°C তাপমাত্রায় সর্বোচ্চ প্রায় {max_days_at_min} দিন ভালো থাকবে।"
         ),
@@ -140,6 +143,9 @@ async def set_device_storage_mode(
         "enable": body.activate,
         "target_days": int(round(body.target_days)),
         "target_temp": rec["recommended_temp_c"],
+        "hum_max": rec["recommended_hum_max"],
+        "ratio_warn": rec["recommended_ratio_warn"],
+        "ratio_crit": rec["recommended_ratio_crit"],
         "band_c": body.band_c,
     }
     cmd = Command(cmd_id=cmd_id, device_id=device_id, payload_json=json.dumps(payload), state="queued", source="APP")

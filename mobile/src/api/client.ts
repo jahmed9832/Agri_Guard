@@ -45,6 +45,11 @@ export const api = {
       body: JSON.stringify({ email, name, password, language }),
     }),
 
+  guestSession: () =>
+    apiFetch<{ access_token: string; user_id: number; name: string; language: string }>('/api/v1/auth/guest', {
+      method: 'POST',
+    }),
+
   listDevices: () => apiFetch<DeviceSummary[]>('/api/v1/devices'),
 
   claimDevice: (device_id: string, name?: string) =>
@@ -86,6 +91,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ crop_code, target_days, require_calibration }),
     }),
+
+  startStorageMode: (deviceId: string, crop_code: string, target_days: number, activate = true) =>
+    apiFetch<{ ok: boolean; cmd_id: string; recommendation: StorageRecommendation }>(
+      `/api/v1/devices/${deviceId}/storage-mode`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ crop_code, target_days, activate }),
+      }
+    ),
 
   sendCommand: (deviceId: string, cmd: string, payload: Record<string, any> = {}) =>
     apiFetch<CommandRecord>(`/api/v1/devices/${deviceId}/commands`, {

@@ -10,7 +10,7 @@ from ml.synth import SYNTH_CSV, generate_synthetic_dataset
 from ml.train import REGISTRY_ROOT, load_csv
 
 
-def evaluate_model(version: str = "1.0.0-synth", data_csv: Path = SYNTH_CSV) -> dict:
+def evaluate_model(version: str = "1.1.0-synth", data_csv: Path = SYNTH_CSV) -> dict:
     if not data_csv.exists():
         generate_synthetic_dataset(out_path=data_csv)
     model_dir = REGISTRY_ROOT / version
