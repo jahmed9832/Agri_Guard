@@ -1429,7 +1429,8 @@ void refreshStatusJson() {
   } else {
     s["temp_c"] = nullptr; s["hum_pct"] = nullptr; s["dew_c"] = nullptr;
   }
-  s["temp_base"] = isnan(tempBase) ? nullptr : rnd(tempBase, 1);
+  if (isnan(tempBase)) s["temp_base"] = nullptr;
+  else s["temp_base"] = rnd(tempBase, 1);
   s["temp_band"] = rnd(tempBandC, 1);
   s["storage_mode"] = storageModeActive;
   s["target_days"] = targetStorageDays;
