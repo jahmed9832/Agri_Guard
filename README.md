@@ -1,55 +1,158 @@
-# AgriGuard
+# AgriGuard — Real-Time IoT & AI Cold-Chain Spoilage Monitoring System
 
-Real-time cold-chain and food-spoilage monitoring system for farmers and small traders in Bangladesh (**Vegetables, Fruits, Grain, Milk/Liquid, Fish**).
+**AgriGuard** is a full-stack, real-time cold-chain and post-harvest spoilage monitoring system designed for farmers, aggregators, and small traders in Bangladesh across four core commodity categories: **Vegetables (`VEG`)**, **Fruits (`FRUIT`)**, **Milk/Liquid (`MILK`)**, and **Grain (`GRAIN`)**.
 
-## Structure
-- `firmware/ColdChain_Monitor/ColdChain_Monitor.ino` — ESP32 Firmware v4.0.0
-- `backend/` — FastAPI backend, Q10 + Anomaly + GBDT ML decision engine, WebSocket hub, device simulator, pytest suite
-- `docs/` — [PROTOCOL.md](docs/PROTOCOL.md), [ARCHITECTURE.md](docs/ARCHITECTURE.md), [RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md)
+It integrates **ESP32 edge hardware**, a **FastAPI + Multi-Sensor ML backend**, and a **bilingual (Bangla + English) Expo React Native mobile app** with sub-second WebSocket synchronization, offline store-and-forward resilience, and built-in research benchmarking.
 
-## Quick Start (Windows PowerShell)
+---
 
-### 1. Backend Setup & ML Training
+## 1. Core Purpose & Problem Statement
+
+In developing agricultural supply chains, up to 20–35% of perishable produce is lost between harvest and retail due to unmonitored temperature excursions, excess humidity (condensation/mold), and delayed spoilage detection. Existing low-cost monitors either:
+1. Trigger noisy false alarms on power-on or room-temperature variations,
+2. Rely solely on temperature thresholds while ignoring spoilage VOC gases and humidity, or
+3. Lose telemetry completely when cellular/Wi-Fi connectivity drops during rural transport.
+
+**AgriGuard** solves these problems by combining **dynamic room-baseline calibration**, **physics-informed Q10 shelf-life modeling**, **multi-sensor ML fusion (Temperature + Humidity + Dew Point + MQ135 Gas Ratio & Drop Rate)**, and **offline-first edge alerting**.
+
+---
+
+## 2. Research Gaps Addressed
+
+| Research Gap in Existing Literature / Systems | AgriGuard's Solution |
+|---|---|
+| **MQ135 3-minute heater warm-up blind spot** | **Quick-Start Provisional Mode:** Persists clean-air `R0` in NVS flash, streams readings in `<= 3 s`, tracks `gas_confidence` (`0.25 -> 1.0`), and detects large sudden gas drops immediately without blocking temperature/humidity alerts. |
+| **Fixed-threshold false alarms at ambient room temp** | **Dynamic Room Baseline Calibration + Boot Grace:** Guided boot flow (`Crop Menu -> BTN2 Room Calibration`) captures current ambient temperature (`tempBase`) and clean-air `R0` as normal, suppresses boot transients for `15 s`, guards against disconnected pins (`validGas()`, `validDht()`), and limits buzzer takeover to `5 s` max. |
+| **Slow moving-average gas lag & stuck alarms** | **Fast-Attack EMA (`2 Hz`) + Decoupled Shelf Latch:** Uses asymmetric EMA (`alpha = 0.65` on spike, `0.45` on recovery) for `< 1.5 s` lighter/VOC detection and `2-tick` recovery without permanently latching shelf-life consumption. |
+| **Temp-only Arrhenius models ignore humidity & VOCs** | **Multi-Sensor Fusion Engine:** Combines Q10 thermal decay, humidity/chill multipliers, EWMA anomaly detection, and `GradientBoosting` / `RandomForest` models to predict **Remaining Shelf-Life (hours)** and **Spoilage Risk Score (0–100%)**. |
+| **Data loss on rural highways / offline markets** | **Store-and-Forward + Local Direct Mode:** ESP32 buffers up to `2,000` samples in `LittleFS` (`/offline_buf.ndjson`) and replays them on reconnect (`buffered: true`). Local AP (`AgriGuard-XXXX`, `192.168.4.1`) allows direct app control without internet. |
+| **Lack of labelled post-harvest spoilage datasets** | **Research Dataset & Benchmark Pipeline:** Built-in batch outcome labelling (`good`, `spoiled`, `sold_early`), `GET /api/v1/research/dataset.csv` export, and `GET /api/v1/model/benchmark` comparing Baseline vs. RF vs. Proposed GBDT. |
+
+---
+
+## 3. System Architecture
+
+```mermaid
+flowchart LR
+  ESP["ESP32 Edge Node\n(MQ135 + DHT11/22 + SH1106 OLED)"] -->|"WSS /ws/device (primary)\nor POST /api/v1/ingest (fallback)"| API["FastAPI Backend\n(SQLite / PostgreSQL)"]
+  ESP -.->|"Offline: LittleFS Ring Buffer\n& Local AP 192.168.4.1:81"| APP
+  API -->|"Real-time Decisions & Commands"| ESP
+  API --> ML["Decision Engine\nQ10 Baseline + EWMA Anomaly + GBDT ML"]
+  API <-->|"REST /api/v1 + WS /ws/app"| APP["AgriGuard Mobile App\n(Expo Go, Bangla + English)"]
+```
+
+---
+
+## 4. Hardware Components & Pin Map
+
+| Component | Pin / Interface | Purpose & Research Notes |
+|---|---|---|
+| **ESP32 Dev Module** | Dual-core MCU + Wi-Fi | Runs local Q10 + alert engine (Core 1) and async HTTP/WS sync (Core 0). |
+| **MQ135 Gas Sensor** | `GPIO 34` (ADC1) | Detects NH3/VOC spoilage gases with T/H compensation & drift tracking. *(If powered at 5V, use a `10k + 20k` voltage divider on AO; never feed 5V directly to GPIO 34.)* |
+| **DHT11 / DHT22** | `GPIO 4` | Abstracted via `SensorDriver` (`#define CLIMATE_SENSOR_TYPE DHT11` — switchable to `DHT22` in 1 line). |
+| **1.3" OLED (SH1106)** | I2C (`SDA 21`, `SCL 22`) | Boot Crop Menu -> Calibration Prompt -> 2 clean pages (`HOME`, `DETAIL`) + auto `ALERT` screen. |
+| **BTN1 (Nav / Select)** | `GPIO 25` | Short: Page / Dismiss Alert / Menu Next • Long: Select Crop Profile |
+| **BTN2 (Calib / Mute)** | `GPIO 26` | Short: Confirm Crop / Mute Buzzer • Long: Calibrate Room Temp + Clean-Air Gas |
+| **BTN3 (Display / Reset)** | `GPIO 27` | Short: OLED Display ON/OFF • Long: Reset Session Peaks |
+| **Status LEDs & Buzzer** | `R:18, Y:17, G:19, BUZ:23` | Visual + audio alert patterns synced with OLED. |
+| **Battery Monitor (Optional)** | `GPIO 35` (ADC1) | `100k + 100k` divider reports `vbat_v` and `battery_pct` when connected. |
+
+---
+
+## 5. Key Features by Layer
+
+### A. ESP32 Firmware v4 ([ColdChain_Monitor.ino](firmware/ColdChain_Monitor/ColdChain_Monitor.ino))
+- **Fast Boot (`<= 3 s`):** Short splash -> Crop Selection Menu -> Room T&Gas Calibration Prompt -> Live Monitor.
+- **Zero False Hardware Alerts:** `15 s` boot stabilization grace, `validGas()` / `validDht()` hardware guards, and cloud decisions never escalate hardware buzzer when local sensors are safe.
+- **2 Hz Gas & Alert Loop:** Fast-attack EMA detects sudden gas spikes in `~0.5–1.5 s` and clears within `2 s` after removal; `5 s` max buzzer auto-off.
+- **In-App Wi-Fi & Backend Provisioning:** Credentials saved in NVS flash; no code edits required to switch Wi-Fi or move from local server to Render cloud.
+
+### B. FastAPI Backend & ML Engine ([backend/](backend/))
+- **4 Crop Presets ([presets.py](backend/app/presets.py)):**
+  - `VEG` (Vegetable): `1–28 °C`, `Hum < 90%`, `Ratio 0.85 / 0.65`, `ShelfRef 48 h`, `Q10 2.5`
+  - `FRUIT` (Fruits): `8–26 °C`, `Hum < 82%`, `Ratio 0.88 / 0.68`, `ShelfRef 96 h`, `Q10 2.3`
+  - `MILK` (Milk/Liquid): `1–10 °C`, `Hum < 80%`, `Ratio 0.90 / 0.72`, `ShelfRef 5 h`, `Q10 3.0`
+  - `GRAIN` (Grain): `5–30 °C`, `Hum < 65%`, `Ratio 0.86 / 0.68`, `ShelfRef 720 h`, `Q10 1.8`
+- **Target Storage Duration Calculator:** `GET /api/v1/profiles/{code}/target-storage?days=N` computes ideal Temperature, Humidity, and Gas limits via Q10 inversion; `POST /api/v1/devices/{id}/storage-mode` auto-calibrates the ESP32 to that ideal environment.
+- **Alert Lifecycle & Command Queue:** Hysteresis + cooldown (`15 s`) + deduplication, plus `queued -> sent -> acked | failed | expired` command tracking.
+- **Research Endpoints:** `GET /api/v1/model/benchmark` and `GET /api/v1/research/dataset.csv`.
+
+### C. Evaluation Metrics (Baseline vs. Proposed — `1.1.0-synth`)
+Evaluated on `4,800` synthetic multi-crop samples (`1,200` per crop, 80/20 split, clearly marked `synthetic: true` in [metadata.json](backend/ml/registry/gbdt_spoilage/1.1.0-synth/metadata.json) & [MODEL_CARD.md](backend/ml/MODEL_CARD.md)):
+
+| Model | Accuracy | Macro-F1 | False Alarm Rate | MAE (h) | RMSE (h) | $R^2$ |
+|---|---:|---:|---:|---:|---:|---:|
+| **Baseline (Arrhenius Temp-Only)** | `64.38%` | `0.6321` | `0.0000` | `26.823` | `76.918` | `0.9324` |
+| **Random Forest Fusion** | `99.79%` | `0.9978` | `0.0058` | `10.688` | `33.366` | `0.9873` |
+| **Proposed GBDT Multi-Sensor Fusion** | **`99.90%`** | **`0.9992`** | **`0.0000`** | **`11.110`** | **`25.927`** | **`0.9923`** |
+
+### D. Mobile App ([mobile/](mobile/))
+- **Custom SVG Logo & Animated Splash Screen** with zero-login guest auto-connect (`/api/v1/auth/guest`).
+- **Full-Screen Live Home Dashboard:** `ShelfRing`, Risk %, Temperature, Humidity, Dew Point, Gas Ratio, Live `ThresholdChart`, and Quick Actions (`Calibrate`, `Mute`, `Connect / Wi-Fi`).
+- **Device Detail Tabs:** `Live`, `Analysis` (`1h/6h/24h/7d` charts + `"Why this decision?"` + CSV export), `Control` (Ideal Storage Mode + Threshold Sliders + Wi-Fi/Backend URL switcher), and `Alerts`.
+- **Bilingual & Accessible:** Complete Bangla (`bn`) and English (`en`) translations, Dark/Light themes, and `SafeAreaInsets` support for Android 3-button navigation bars.
+
+---
+
+## 6. Repository Structure
+
+```
+Agri_Guard/
+├── README.md
+├── render.yaml                         # 1-click Render cloud deployment blueprint
+├── docker-compose.yml                  # PostgreSQL + FastAPI backend
+├── firmware/ColdChain_Monitor/
+│   └── ColdChain_Monitor.ino           # ESP32 Firmware v4.0.0
+├── backend/
+│   ├── app/                            # FastAPI, WebSocket hub, decision engine, routers
+│   ├── ml/                             # synth.py, train.py, evaluate.py, registry/, MODEL_CARD.md
+│   ├── scripts/simulator.py            # Hardware-free device emulator
+│   └── tests/                          # pytest suite
+├── mobile/                             # Expo Router TypeScript app (Expo Go ready)
+└── docs/                               # PROTOCOL.md, ARCHITECTURE.md, RESEARCH_NOTES.md
+```
+
+---
+
+## 7. Quick Start (Windows PowerShell)
+
+### 1. Backend & Tests
 ```powershell
 cd d:\AGRI_GUARD\backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# Generate synthetic crop dataset & train GBDT model
+# Run ML pipeline & tests
 python -m ml.synth
 python -m ml.train
 python -m ml.evaluate
-
-# Run all tests
 pytest -v
-```
 
-### 2. Run Backend Server
-```powershell
-cd d:\AGRI_GUARD\backend
-.\.venv\Scripts\Activate.ps1
+# Start server on LAN
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
-OpenAPI docs: `http://127.0.0.1:8000/docs` | Health: `http://127.0.0.1:8000/healthz`
 
-### 3. Run Device Simulator (No Hardware Required)
-```powershell
-cd d:\AGRI_GUARD\backend
-.\.venv\Scripts\Activate.ps1
-python -m scripts.simulator --crop MILK --scenario heat_spike --steps 6
-python -m scripts.simulator --crop GRAIN --scenario gas_spoilage --steps 8
-```
-
-### 4. Mobile App ("AgriGuard" - Expo Go)
+### 2. Mobile App (Expo Go)
 ```powershell
 cd d:\AGRI_GUARD\mobile
 npx expo start
 ```
-- Scan the QR code with **Expo Go** on your phone (must be on the same Wi-Fi as your PC).
-- If your router blocks LAN traffic, use: `npx expo start --tunnel`.
-- In the app's **Settings** tab, set **Backend Server URL** to `http://<YOUR_PC_IPv4>:8000` (or set `EXPO_PUBLIC_API_URL` in `mobile/.env`).
+Scan the QR code in **Expo Go** (phone & PC on same Wi-Fi, or use `npx expo start --tunnel`).
 
-### 5. ESP32 Firmware v4
-Open `firmware/ColdChain_Monitor/ColdChain_Monitor.ino` in Arduino IDE (`ESP32 Dev Module`), install libraries:
-- `U8g2` (>= 2.35), `DHT sensor library` (>= 1.4.6), `Adafruit Unified Sensor`, `ArduinoJson` (>= 7.0.0), `WebSockets` by Markus Sattler (>= 2.4.1).
+### 3. Hardware-Free Device Simulator
+```powershell
+cd d:\AGRI_GUARD\backend
+.\.venv\Scripts\Activate.ps1
+python -m scripts.simulator --crop MILK --scenario heat_spike --steps 6
+```
+
+### 4. Cloud Deployment (Render)
+Connect this repository to **Render** as a **Blueprint** (`render.yaml` is included). Once deployed, update the URL in the mobile app under **Settings -> Backend Server URL** and **Control -> Update Device Backend URL**.
+
+---
+
+## 8. Limitations & Future Work
+1. **Synthetic Pre-training:** Current ML weights (`1.1.0-synth`) are trained on synthetic Q10 scenarios and are **not validated for food-safety decisions** until retrained on real lab/field batch outcomes (`ml/train.py`).
+2. **Sensor Tolerance:** DHT11 has `±2 °C / ±5 %RH` accuracy; upgrading to DHT22 or SHT31 with a 3D-printed thermally isolated MQ135 baffle chamber is recommended for field trials.
+3. **Production Push Notifications:** Remote Android push notifications require an EAS development/production build (local notifications + WebSocket alerts work inside Expo Go).
