@@ -17,17 +17,23 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${apiUrl}${path}`, { ...init, headers });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    let msg = `HTTP ${res.status}`;
-    try {
-      const j = JSON.parse(text);
-      if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
-    } catch {}
-    throw new Error(msg);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${apiUrl}${path}`, { ...init, headers, signal: controller.signal });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = JSON.parse(text);
+        if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
+      } catch {}
+      throw new Error(msg);
+    }
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return res.json() as Promise<T>;
 }
 
 export const api = {

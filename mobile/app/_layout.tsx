@@ -22,32 +22,31 @@ function AppShell() {
   const theme = darkMode ? DarkTheme : LightTheme;
 
   const [booting, setBooting] = useState(true);
-  const [bootStatus, setBootStatus] = useState('Connecting to AgriGuard...');
 
   useEffect(() => {
     let mounted = true;
-    const init = async () => {
-      i18n.changeLanguage(language);
+    i18n.changeLanguage(language);
+
+    // Show logo splash briefly (450ms) while syncing backend in background (never blocks UI)
+    const splashTimer = setTimeout(() => {
+      if (mounted) setBooting(false);
+    }, 450);
+
+    (async () => {
       await hydrateToken();
       try {
-        setBootStatus('Syncing real-time backend...');
         if (!useAppStore.getState().token) {
           const guest = await api.guestSession();
           await setAuth(guest.access_token, guest.user_id, guest.name);
         }
         const list = await api.listDevices();
         if (mounted) setDevices(list);
-      } catch {
-        if (mounted) setBootStatus('Offline / Local cache ready');
-      } finally {
-        setTimeout(() => {
-          if (mounted) setBooting(false);
-        }, 1100);
-      }
-    };
-    init();
+      } catch {}
+    })();
+
     return () => {
       mounted = false;
+      clearTimeout(splashTimer);
     };
   }, []);
 
@@ -57,7 +56,7 @@ function AppShell() {
     return (
       <>
         <StatusBar style={darkMode ? 'light' : 'dark'} />
-        <SplashScreen darkMode={darkMode} statusText={bootStatus} />
+        <SplashScreen darkMode={darkMode} statusText="Starting AgriGuard..." />
       </>
     );
   }
