@@ -18,7 +18,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
   try {
     const res = await fetch(`${apiUrl}${path}`, { ...init, headers, signal: controller.signal });
     if (!res.ok) {

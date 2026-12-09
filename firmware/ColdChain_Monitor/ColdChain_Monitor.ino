@@ -59,7 +59,7 @@
 constexpr const char* AP_PASSWORD         = "agriguard123";     // min 8 chars
 constexpr const char* DEFAULT_WIFI_SSID   = "E-206~";
 constexpr const char* DEFAULT_WIFI_PASS   = "0242320005101282";
-constexpr const char* DEFAULT_BACKEND_URL = "http://192.168.0.190:8000";                 // e.g. "http://192.168.1.10:8000"
+constexpr const char* DEFAULT_BACKEND_URL = "https://agriguard-api-g7aq.onrender.com";
 constexpr const char* DEFAULT_DEVICE_KEY  = "agriguard_V1.0";    // provision per device via app
 constexpr bool        SERIAL_TELEMETRY    = true;
 
@@ -291,13 +291,15 @@ unsigned long bootMs = 0;
 // network shared state
 String statusJson = "{}";
 String pendingCmd = "";
+String cloudOutJson = "";
 SemaphoreHandle_t jsonMutex;
 volatile bool pendingFlag = false;
+volatile bool cloudOutFlag = false;
 volatile bool pushNow = false;
 volatile uint8_t backendState = 0;   // 0=off, 1=ok, 2=error
 volatile int lastHttpCode = 0;
 volatile bool wsCloudConnected = false;
-bool cloudWsStarted = false;
+volatile bool cloudWsStarted = false;
 bool profilesRequested = false;
 bool littleFsReady = false;
 unsigned long lastOfflineReplayMs = 0;
@@ -306,8 +308,8 @@ unsigned long lastOfflineReplayMs = 0;
 SmartButton btnNav = { BTN_NAV_PIN, HIGH, HIGH, 0, 0, false };
 SmartButton btnAct = { BTN_ACT_PIN, HIGH, HIGH, 0, 0, false };
 SmartButton btnSys = { BTN_SYS_PIN, HIGH, HIGH, 0, 0, false };
-constexpr unsigned long DEBOUNCE_MS   = 35;
-constexpr unsigned long LONG_PRESS_MS = 1400;
+constexpr unsigned long DEBOUNCE_MS   = 25;
+constexpr unsigned long LONG_PRESS_MS = 900;
 
 void renderUI();
 void publishNow();
@@ -505,10 +507,10 @@ void replayOfflineSamples() {
     String line = f.readStringUntil('\n');
     line.trim();
     if (line.length() < 10) continue;
-    if (sent < 20 && wsCloudConnected) {
+    if (sent < 20 && wsCloudConnected && !cloudOutFlag) {
       int idx = line.indexOf("\"buffered\":false");
       if (idx > 0) line.replace("\"buffered\":false", "\"buffered\":true");
-      wsClient.sendTXT(line);
+      queueCloudSend(line);
       sent++;
     } else {
       remainder += line + "\n";
@@ -528,10 +530,10 @@ void replayOfflineSamples() {
 // ======================================================================
 float readAdcVolts() {
   uint32_t mvSum = 0;
-  constexpr int samples = 16;
+  constexpr int samples = 8;
   for (int i = 0; i < samples; i++) {
     mvSum += analogReadMilliVolts(MQ135_PIN);
-    delay(1);
+    delayMicroseconds(100);
   }
   return (mvSum / (float)samples) / 1000.0f;
 }
@@ -1369,6 +1371,14 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
   return false;
 }
 
+void queueCloudSend(const String& msg) {
+  if (!wsCloudConnected) return;
+  xSemaphoreTake(jsonMutex, portMAX_DELAY);
+  cloudOutJson = msg;
+  cloudOutFlag = true;
+  xSemaphoreGive(jsonMutex);
+}
+
 void sendCloudAck(const char* cmdId, bool ok, const char* errStr) {
   if (!cmdId || !cmdId[0] || !wsCloudConnected) return;
   JsonDocument d;
@@ -1380,7 +1390,7 @@ void sendCloudAck(const char* cmdId, bool ok, const char* errStr) {
   d["cfg_version"] = cfgVersion;
   String s;
   serializeJson(d, s);
-  wsClient.sendTXT(s);
+  queueCloudSend(s);
 }
 
 String processBody(const String& body, CmdSrc src, bool trusted, const char* hdrKey, bool* authFail = nullptr) {
@@ -1576,7 +1586,7 @@ void publishNow() {
   snap = statusJson;
   xSemaphoreGive(jsonMutex);
   if (wsServer.connectedClients() > 0) wsServer.broadcastTXT(snap.c_str(), snap.length());
-  if (wsCloudConnected) wsClient.sendTXT(snap.c_str(), snap.length());
+  if (wsCloudConnected) queueCloudSend(snap);
 }
 
 // ======================================================================
@@ -1706,8 +1716,8 @@ void netTask(void*) {
   unsigned long lastPost = 0;
 
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(500));
-    if (WiFi.status() != WL_CONNECTED || wsCloudConnected) continue;
+    vTaskDelay(pdMS_TO_TICKS(25));
+    if (WiFi.status() != WL_CONNECTED) continue;
 
     char url[sizeof(cfg.backendUrl)], key[sizeof(cfg.deviceKey)];
     uint16_t intervalS;
@@ -1718,6 +1728,23 @@ void netTask(void*) {
     xSemaphoreGive(jsonMutex);
 
     if (!url[0]) { backendState = 0; continue; }
+
+    // Run Cloud WebSocket on Core 0 so TLS never blocks buttons on Core 1
+    if (!cloudWsStarted) startCloudWs();
+    wsClient.loop();
+
+    if (cloudOutFlag) {
+      String out;
+      xSemaphoreTake(jsonMutex, portMAX_DELAY);
+      out = cloudOutJson;
+      cloudOutJson = "";
+      cloudOutFlag = false;
+      xSemaphoreGive(jsonMutex);
+      if (wsCloudConnected && out.length() > 0) wsClient.sendTXT(out);
+    }
+
+    if (wsCloudConnected) continue;
+
     unsigned long now = millis();
     bool due = pushNow || (now - lastPost >= (unsigned long)intervalS * 1000UL);
     if (!due) continue;
@@ -1796,9 +1823,8 @@ void initNetwork() {
 
   wsServer.begin();
   wsServer.onEvent(wsServerEvent);
-  startCloudWs();
 
-  xTaskCreatePinnedToCore(netTask, "net", 10240, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "net", 12288, nullptr, 1, nullptr, 0);
 }
 
 void pollSerialCommands() {
@@ -2000,10 +2026,14 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
+  // ---- manual controls (polled first for zero latency) ----
+  pollButton(btnNav, onNavShort, onNavLong);
+  pollButton(btnAct, onActShort, onActLong);
+  pollButton(btnSys, onSysShort, onSysLong);
+
   // ---- communication ----
   server.handleClient();
   wsServer.loop();
-  wsClient.loop();
   pollSerialCommands();
 
   if (pendingFlag) {
@@ -2025,19 +2055,11 @@ void loop() {
     replayOfflineSamples();
   }
 
-  // ---- manual controls ----
-  pollButton(btnNav, onNavShort, onNavLong);
-  pollButton(btnAct, onActShort, onActLong);
-  pollButton(btnSys, onSysShort, onSysLong);
-
-  // ---- Wi-Fi retry & Cloud WS auto-start ----
+  // ---- Wi-Fi retry ----
   static unsigned long lastWifiTry = 0;
   if (cfg.wifiSsid[0] && WiFi.status() != WL_CONNECTED && now - lastWifiTry > 15000) {
     lastWifiTry = now;
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
-  }
-  if (WiFi.status() == WL_CONNECTED && cfg.backendUrl[0] && !cloudWsStarted) {
-    startCloudWs();
   }
 
   // ---- Climate sensor every 1.5 s ----
@@ -2103,7 +2125,7 @@ void loop() {
     }
     if (wsCloudConnected && ((halfSecCounter % (cfg.postIntervalS * 2) == 0) || pushNow)) {
       pushNow = false;
-      wsClient.sendTXT(statusJson.c_str(), statusJson.length());
+      queueCloudSend(statusJson);
     } else if (!wsCloudConnected && cfg.backendUrl[0] && backendState == 2 && (halfSecCounter % 20 == 0)) {
       bufferOfflineSample(statusJson);
     }

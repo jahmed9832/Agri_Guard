@@ -11,7 +11,7 @@ import {
   TelemetryData,
 } from '../types/protocol';
 
-const DEFAULT_API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://192.168.0.190:8000';
+const DEFAULT_API_URL = process.env.EXPO_PUBLIC_API_URL || 'https://agriguard-api-g7aq.onrender.com';
 
 export interface CriticalAlertModalData {
   deviceId: string;
@@ -181,6 +181,13 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'agriguard-storage',
+      version: 2,
+      migrate: (persisted: any, version: number) => {
+        if (version < 2 && persisted && typeof persisted.apiUrl === 'string' && persisted.apiUrl.includes('192.168.0.190')) {
+          persisted.apiUrl = DEFAULT_API_URL;
+        }
+        return persisted;
+      },
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (s) => ({
         language: s.language,
