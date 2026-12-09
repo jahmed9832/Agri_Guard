@@ -1,9 +1,10 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
 from app.alerts import process_alert_lifecycle
+from app.config import settings
 from app.decision.predictor import predictor
 from app.models import Command, DecisionRecord, Device, Telemetry
 from app.notify import notifier
@@ -86,7 +87,8 @@ async def ingest_telemetry(
                 data=alert_evt,
             )
 
-    # Collect queued commands for HTTP fallback
+    # Collect queued commands (expire stale commands older than TTL so old calibrate never auto-fires on reboot)
+    ttl_cutoff = now - timedelta(seconds=settings.command_ttl_s)
     queued_cmds = (
         db.query(Command)
         .filter(Command.device_id == device.id, Command.state == "queued")
@@ -95,11 +97,18 @@ async def ingest_telemetry(
         .all()
     )
     cmd_dicts: list[dict] = []
+    dirty = False
     for c in queued_cmds:
+        created = c.created_at.replace(tzinfo=timezone.utc) if c.created_at.tzinfo is None else c.created_at
+        if created < ttl_cutoff:
+            c.state = "expired"
+            dirty = True
+            continue
         c.state = "sent"
         c.sent_at = now
         cmd_dicts.append(json.loads(c.payload_json))
-    if cmd_dicts:
+        dirty = True
+    if dirty:
         db.commit()
 
     if broadcast_live:
