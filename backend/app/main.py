@@ -53,6 +53,17 @@ app.include_router(analytics.router)
 app.include_router(batches.router)
 
 
+@app.get("/")
+def root():
+    return {
+        "service": "AgriGuard API",
+        "status": "ok",
+        "model": predictor.model_name,
+        "docs": "/docs",
+        "health": "/healthz",
+    }
+
+
 @app.get("/healthz")
 def healthz():
     return {"status": "ok", "model": predictor.model_name, "synthetic": predictor.synthetic}
