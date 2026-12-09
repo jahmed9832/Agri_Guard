@@ -61,6 +61,8 @@ export default function DeviceDetailScreen() {
   const [editHMax, setEditHMax] = useState(90);
   const [editRWarn, setEditRWarn] = useState(0.85);
   const [editRCrit, setEditRCrit] = useState(0.65);
+  const [newWifiSsid, setNewWifiSsid] = useState('');
+  const [newWifiPass, setNewWifiPass] = useState('');
 
   useEffect(() => {
     api.listProfiles().then(setProfiles).catch(() => {});
@@ -425,6 +427,35 @@ export default function DeviceDetailScreen() {
                   ))}
                 </View>
               )}
+            </View>
+
+            {/* Change Device Wi-Fi */}
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.h3, { color: theme.text }]}>Device Wi-Fi Setup</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }]}
+                placeholder="Wi-Fi SSID"
+                placeholderTextColor={theme.textMuted}
+                value={newWifiSsid}
+                onChangeText={setNewWifiSsid}
+              />
+              <TextInput
+                style={[styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }]}
+                placeholder="Wi-Fi Password"
+                placeholderTextColor={theme.textMuted}
+                secureTextEntry
+                value={newWifiPass}
+                onChangeText={setNewWifiPass}
+              />
+              <Pressable
+                style={styles.btn}
+                onPress={() => {
+                  if (!newWifiSsid.trim()) return;
+                  sendCmd('set_wifi', { ssid: newWifiSsid.trim(), pass: newWifiPass });
+                }}
+              >
+                <Text style={styles.btnTxt}>Update Device Wi-Fi</Text>
+              </Pressable>
             </View>
           </>
         )}

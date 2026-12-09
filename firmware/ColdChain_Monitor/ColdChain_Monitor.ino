@@ -286,6 +286,7 @@ volatile bool pushNow = false;
 volatile uint8_t backendState = 0;   // 0=off, 1=ok, 2=error
 volatile int lastHttpCode = 0;
 volatile bool wsCloudConnected = false;
+bool cloudWsStarted = false;
 bool profilesRequested = false;
 bool littleFsReady = false;
 unsigned long lastOfflineReplayMs = 0;
@@ -1279,6 +1280,9 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     strlcpy(cfg.wifiPass, o["pass"] | "", sizeof(cfg.wifiPass));
     xSemaphoreGive(jsonMutex);
     saveSettings();
+    cloudWsStarted = false;
+    wsCloudConnected = false;
+    wsClient.disconnect();
     WiFi.disconnect(false);
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
     showToast("WIFI SAVED", cfg.wifiSsid);
@@ -1290,6 +1294,9 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     if (o["interval"].is<int>()) cfg.postIntervalS = constrain((int)o["interval"], 1, 3600);
     xSemaphoreGive(jsonMutex);
     saveSettings();
+    cloudWsStarted = false;
+    wsCloudConnected = false;
+    wsClient.disconnect();
     showToast("BACKEND SAVED", cfg.backendUrl[0] ? "Cloud sync ON" : "Cloud sync OFF");
     return true;
   }
@@ -1623,6 +1630,7 @@ void startCloudWs() {
   wsClient.onEvent(wsClientEvent);
   wsClient.setReconnectInterval(3000);
   wsClient.enableHeartbeat(15000, 4000, 2);
+  cloudWsStarted = true;
 }
 
 void netTask(void*) {
@@ -1929,11 +1937,14 @@ void loop() {
   pollButton(btnAct, onActShort, onActLong);
   pollButton(btnSys, onSysShort, onSysLong);
 
-  // ---- Wi-Fi retry ----
+  // ---- Wi-Fi retry & Cloud WS auto-start ----
   static unsigned long lastWifiTry = 0;
-  if (cfg.wifiSsid[0] && WiFi.status() != WL_CONNECTED && now - lastWifiTry > 30000) {
+  if (cfg.wifiSsid[0] && WiFi.status() != WL_CONNECTED && now - lastWifiTry > 15000) {
     lastWifiTry = now;
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
+  }
+  if (WiFi.status() == WL_CONNECTED && cfg.backendUrl[0] && !cloudWsStarted) {
+    startCloudWs();
   }
 
   // ---- Climate sensor every 2 s ----
