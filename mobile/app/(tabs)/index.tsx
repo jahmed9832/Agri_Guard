@@ -170,11 +170,17 @@ export default function HomeScreen() {
       if (localMode) {
         await api.localSendCmd(localIp, deviceKey, { cmd, ...payload });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        setCmdBanner(`✓ ${label || cmd} executed locally on ${primary.name}`);
+        if (cmd === 'calibrate' && pTel?.monitoring?.state === 'warmup') {
+          setCmdBanner(`⏳ MQ135 warming (${pTel.monitoring.gas_warmup_left_s ?? 0}s) — auto-calibrates after`);
+        } else {
+          setCmdBanner(`✓ ${label || cmd} executed locally on ${primary.name}`);
+        }
       } else {
         const res = await api.sendCommand(primary.id, cmd, payload);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        if (res.state === 'sent') {
+        if (cmd === 'calibrate' && pTel?.monitoring?.state === 'warmup') {
+          setCmdBanner(`⏳ MQ135 warming (${pTel.monitoring.gas_warmup_left_s ?? 0}s) — auto-calibrates after`);
+        } else if (res.state === 'sent') {
           setCmdBanner(`✓ ${label || cmd} sent to ${primary.name}`);
         } else {
           setCmdBanner(`⏳ ${label || cmd} queued (waiting for ESP32 Wi-Fi)`);
@@ -249,7 +255,9 @@ export default function HomeScreen() {
                   {pSecAgo !== null ? ` • ${t('status.last_seen', { sec: pSecAgo })}` : ''}
                 </Text>
                 <Text style={[styles.heroHeadline, { color: pLvl === 2 ? Brand.critical : Brand.green }]} numberOfLines={1}>
-                  {pDec?.msg2 || pTel?.alert?.sub || t('home.connecting')}
+                  {pTel?.monitoring?.state === 'warmup' && pTel?.monitoring?.gas_warmup_left_s
+                    ? `MQ135 Warming (${pTel.monitoring.gas_warmup_left_s}s)`
+                    : (pDec?.msg2 || pTel?.alert?.sub || t('home.connecting'))}
                 </Text>
                 <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4 }} numberOfLines={2}>
                   {language === 'bn' ? pDec?.advice_bn : pDec?.advice_en || ''}
