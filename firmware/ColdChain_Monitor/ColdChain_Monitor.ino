@@ -52,7 +52,7 @@
 #include <time.h>
 #include <math.h>
 
-#define FW_VERSION "4.0.0"
+#define FW_VERSION "4.3.0"
 
 // ======================================================================
 //  USER CONFIG
@@ -90,12 +90,18 @@ constexpr float NH3_B               = -2.473f;
 constexpr bool  USE_TH_COMPENSATION = true;
 
 // --- Quick-start & alert behaviour ---
-constexpr uint32_t PROVISIONAL_S      = 18;     // 8..18s: provisional fast-drop gas mode
-constexpr uint32_t STABILIZE_S        = 30;     // 10..30s: confidence ramps 0.5 -> 1.0
-constexpr float    PROVISIONAL_DROP   = 0.25f;  // large drop from boot ratio triggers alert
-constexpr float    RATE_WARN_PER_MIN  = 0.12f;  // massive rapid gas drop only
-constexpr uint8_t  ESCALATE_S         = 3;      // 1.5s (3 ticks @ 2Hz) anti-chatter escalation
-constexpr uint8_t  CLEAR_S            = 4;      // 2.0s (4 ticks @ 2Hz) hysteresis recovery
+constexpr uint32_t GAS_WARMUP_S       = 180;    // 3 min MQ135 heater warm-up before gas alerts
+constexpr uint32_t PROVISIONAL_S      = 180;
+constexpr uint32_t STABILIZE_S        = 180;
+constexpr float    PROVISIONAL_DROP   = 0.25f;
+constexpr float    RATE_WARN_PER_MIN  = 0.12f;
+constexpr float    TEMP_DELTA_WARN    = 5.0f;   // +/- 5C from calibrated normal -> WARN
+constexpr float    TEMP_DELTA_CRIT    = 10.0f;  // +/- 10C from calibrated normal -> CRIT
+constexpr float    HUM_DELTA_WARN     = 15.0f;  // +15% from calibrated normal -> WARN
+constexpr float    HUM_DELTA_CRIT     = 30.0f;  // +30% from calibrated normal -> CRIT
+constexpr bool     REQUIRE_CAL_EVERY_BOOT = true;
+constexpr uint8_t  ESCALATE_S         = 8;      // 4.0s (8 ticks @ 2Hz) sustain before alert
+constexpr uint8_t  CLEAR_S            = 6;      // 3.0s (6 ticks @ 2Hz) clear hysteresis
 constexpr uint8_t  CAL_STEPS          = 20;
 constexpr uint32_t DHT_STALE_MS       = 30000;
 constexpr uint32_t DECISION_TTL_MS    = 15000;
@@ -222,8 +228,9 @@ const char* bootReasonStr = "POWERON";
 
 // persistent
 float    rsCleanAir        = 125.47f;
-float    tempBase          = NAN;     // calibrated normal temperature (NAN = use crop tempMax/tempMin)
-float    tempBandC         = 4.0f;    // allowed +/- deg C around tempBase when calibrated
+float    tempBase          = NAN;     // calibrated normal temperature
+float    humBase           = NAN;     // calibrated normal humidity
+float    tempBandC         = 5.0f;    // allowed +/- deg C around tempBase when calibrated
 bool     storageModeActive = false;
 bool     sessionCalibrated = false;
 uint16_t targetStorageDays = 0;
@@ -231,6 +238,9 @@ uint8_t  currentProfileIdx = 0;
 float    consumedFrac      = 0.0f;
 float    batchSec          = 0.0f;
 uint32_t lastBatchEpoch    = 0;
+uint32_t sessionId         = 0;
+uint32_t sessionStartTs    = 0;
+float    estGoodH          = 48.0f;
 bool     offlineElapsedApplied = false;
 uint32_t cfgVersion        = 1;
 
@@ -293,6 +303,9 @@ uint8_t lastCtrlSrc = SRC_MANUAL;
 
 // calibration state machine
 bool calActive = false; uint8_t calStep = 0; float calSum = 0; unsigned long calNextMs = 0;
+float calMinRs = 1e9f, calMaxRs = 0.0f;
+bool calWaitWarmup = false;
+CmdSrc calWaitSrc = SRC_MANUAL;
 unsigned long bootMs = 0;
 
 // network shared state
@@ -424,6 +437,7 @@ void saveBatch() {
   prefs.putFloat("consumed", consumedFrac);
   prefs.putFloat("batchSec", batchSec);
   prefs.putUChar("profile", currentProfileIdx);
+  prefs.putUInt("sesId", sessionId);
   time_t nowT = time(nullptr);
   if (nowT > 1700000000) {
     lastBatchEpoch = (uint32_t)nowT;
@@ -437,6 +451,7 @@ void saveSettings() {
   prefs.putFloat("rsBase", rsCleanAir);
   prefs.putFloat("rsRef", rsCalibratedRef);
   prefs.putFloat("tBase", tempBase);
+  prefs.putFloat("hBase", humBase);
   prefs.putFloat("tBand", tempBandC);
   prefs.putBool("stMode", storageModeActive);
   prefs.putBool("sesCal", sessionCalibrated);
@@ -465,9 +480,11 @@ void loadAll() {
   rsCleanAir        = prefs.getFloat("rsBase", 125.47f);
   rsCalibratedRef   = prefs.getFloat("rsRef", rsCleanAir);
   tempBase          = prefs.getFloat("tBase", NAN);
-  tempBandC         = prefs.getFloat("tBand", 3.0f);
+  humBase           = prefs.getFloat("hBase", NAN);
+  tempBandC         = prefs.getFloat("tBand", 5.0f);
   storageModeActive = prefs.getBool("stMode", false);
-  sessionCalibrated = prefs.getBool("sesCal", !isnan(tempBase));
+  sessionCalibrated = REQUIRE_CAL_EVERY_BOOT ? false : prefs.getBool("sesCal", !isnan(tempBase));
+  if (REQUIRE_CAL_EVERY_BOOT) { tempBase = NAN; humBase = NAN; }
   targetStorageDays = prefs.getUShort("stDays", 0);
   cfgVersion        = prefs.getUInt("cfgVer", 1);
   currentProfileIdx = prefs.getUChar("profile", 0);
@@ -475,6 +492,7 @@ void loadAll() {
   consumedFrac      = constrain(prefs.getFloat("consumed", 0.0f), 0.0f, 1.0f);
   batchSec          = prefs.getFloat("batchSec", 0.0f);
   lastBatchEpoch    = prefs.getUInt("lastTs", 0);
+  sessionId         = prefs.getUInt("sesId", 0);
 
   strlcpy(cfg.deviceName, prefs.getString("devName", cfg.deviceName).c_str(), sizeof(cfg.deviceName));
   strlcpy(cfg.wifiSsid,   prefs.getString("ssid",    cfg.wifiSsid).c_str(),   sizeof(cfg.wifiSsid));
@@ -665,9 +683,11 @@ float currentRatePerHour() {
 
 void shelfTick(float dtS) {
   float rate = currentRatePerHour();
-  consumedFrac += rate * (dtS / 3600.0f);
-  if (consumedFrac > 1.0f) consumedFrac = 1.0f;
-  batchSec += dtS;
+  if (sessionCalibrated) {
+    consumedFrac += rate * (dtS / 3600.0f);
+    if (consumedFrac > 1.0f) consumedFrac = 1.0f;
+    batchSec += dtS;
+  }
   lastRatePerH = rate;
   remainingH = (1.0f - consumedFrac) / fmaxf(rate, 1e-5f);
   if (remainingH > 9999.0f) remainingH = 9999.0f;
@@ -677,19 +697,23 @@ void shelfTick(float dtS) {
 //  ALERT ENGINE + CLOUD DECISION MERGE
 // ======================================================================
 float effTempMax(const Profile& p) {
-  return !isnan(tempBase) ? fminf(p.tempMax, tempBase + tempBandC) : p.tempMax;
+  return !isnan(tempBase) ? (tempBase + TEMP_DELTA_WARN) : p.tempMax;
 }
 float effTempMin(const Profile& p) {
-  float m = !isnan(tempBase) ? fmaxf(p.tempMin, tempBase - tempBandC) : p.tempMin;
+  float m = !isnan(tempBase) ? (tempBase - TEMP_DELTA_WARN) : p.tempMin;
   return fminf(m, effTempMax(p) - 0.5f);
+}
+
+bool gasWarmedUp() {
+  return (millis() - bootMs) >= (unsigned long)GAS_WARMUP_S * 1000UL;
 }
 
 uint16_t computeReasons() {
   const Profile& p = profiles[currentProfileIdx];
   uint16_t r = 0;
 
-  // Startup guard (8s)
-  if ((millis() - bootMs) < 8000UL) return 0;
+  // No alerts before room calibration
+  if (!sessionCalibrated) return 0;
 
   // Fail-safe: alert if climate sensor is disconnected/stale
   if (!validDht()) {
@@ -702,31 +726,32 @@ uint16_t computeReasons() {
     float hHum  = (currentReasons & R_HUM_HI)  ? 2.0f : 0.0f;
     if (lastTemp > (effMax - hTemp)) r |= R_TEMP_HI;
     if (lastTemp < (effMin + lTemp)) r |= R_TEMP_LO;
-    if (lastHum >= (p.humMax - hHum)) r |= R_HUM_HI;
+    float humLim = !isnan(humBase) ? (humBase + HUM_DELTA_WARN) : p.humMax;
+    if (lastHum >= (humLim - hHum)) r |= R_HUM_HI;
   }
 
-  // Fail-safe: alert if MQ135 gas sensor is disconnected/shorted after 30s
-  if ((millis() - bootMs) > 30000UL && !validGas()) {
-    r |= R_SENSOR;
-  }
-
-  // Shelf-life consumption alerts
-  float pct = consumedFrac * 100.0f;
-  if (pct >= (float)cfg.shelfCritPct) r |= R_SHELF_CRIT;
-  else if (pct >= (float)cfg.shelfWarnPct) r |= R_SHELF_WARN;
-
-  // Gas alerts (require room calibration)
-  if (sessionCalibrated && validGas()) {
-    if (isProvisional()) {
-      if (bootFirstRatio > 0.30f && (bootFirstRatio - lastRatio) > PROVISIONAL_DROP) r |= R_RATE;
+  // Gas alerts & gas fault only after 180s MQ135 heater warm-up
+  static unsigned long gasBadSinceMs = 0;
+  if (gasWarmedUp()) {
+    if (!validGas()) {
+      if (gasBadSinceMs == 0) gasBadSinceMs = millis();
+      if ((millis() - gasBadSinceMs) >= 10000UL) r |= R_SENSOR;
     } else {
+      gasBadSinceMs = 0;
       float hCrit = (currentReasons & R_GAS_CRIT) ? 0.02f : 0.0f;
       float hWarn = (currentReasons & R_GAS_WARN) ? 0.02f : 0.0f;
       if (lastRatio < (p.ratioCrit + hCrit)) r |= R_GAS_CRIT;
       else if (lastRatio < (p.ratioWarn + hWarn)) r |= R_GAS_WARN;
       if (rateCount >= 5 && ratioDropPerMin > RATE_WARN_PER_MIN && lastRatio < 0.92f) r |= R_RATE;
     }
+  } else {
+    gasBadSinceMs = 0;
   }
+
+  // Shelf-life consumption alerts
+  float pct = consumedFrac * 100.0f;
+  if (pct >= (float)cfg.shelfCritPct) r |= R_SHELF_CRIT;
+  else if (pct >= (float)cfg.shelfWarnPct) r |= R_SHELF_WARN;
 
   return r;
 }
@@ -735,6 +760,8 @@ AlertLevel levelFromReasons(uint16_t r) {
   bool gasAny  = r & (R_GAS_WARN | R_GAS_CRIT);
   bool climate = r & (R_TEMP_HI | R_HUM_HI);
   if (r & (R_GAS_CRIT | R_SHELF_CRIT)) return ALERT_CRIT;
+  if (!isnan(tempBase) && validDht() && fabsf(lastTemp - tempBase) >= TEMP_DELTA_CRIT) return ALERT_CRIT;
+  if (!isnan(humBase) && validDht() && (lastHum - humBase) >= HUM_DELTA_CRIT) return ALERT_CRIT;
   if (gasAny && climate) return ALERT_CRIT;
   if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE | R_SENSOR)) return ALERT_WARN;
   return ALERT_NONE;
@@ -753,15 +780,8 @@ bool hasFreshCloudDecision() {
 void syncEffectiveAlert(AlertLevel newLocal) {
   AlertLevel oldEffective = currentAlert;
   localAlert = newLocal;
-  uint8_t cLvl = 0;
-  if (hasFreshCloudDecision()) {
-    xSemaphoreTake(jsonMutex, portMAX_DELAY);
-    cLvl = cloudDec.level;
-    xSemaphoreGive(jsonMutex);
-  }
-  // Cloud can raise NONE -> WARN, while local CRIT is never silenced
-  if (localAlert == ALERT_NONE && cLvl >= 1) currentAlert = ALERT_WARN;
-  else currentAlert = localAlert;
+  // Alert strictly follows local calibrated sensors (cloud never raises or holds hardware alert)
+  currentAlert = localAlert;
 
   if (currentAlert > oldEffective) {
     alertDismissed = false;
@@ -819,6 +839,7 @@ void updateAlertState() {
 }
 
 uint8_t computeLocalRiskPct() {
+  if (!sessionCalibrated) return 0;
   if (!validDht() && !validGas()) return 0;
   if (hasFreshCloudDecision()) {
     xSemaphoreTake(jsonMutex, portMAX_DELAY);
@@ -913,12 +934,12 @@ void updateOutputs() {
 // ======================================================================
 //  DECLUTTERED UI (128x64 OLED: 2 Pages + Auto Alert Takeover)
 // ======================================================================
-void showToast(const char* title, const char* sub) {
+void showToast(const char* title, const char* sub, unsigned long ms = 1400) {
   if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
   strlcpy(toastTitle, title, sizeof(toastTitle));
   strlcpy(toastSub, sub, sizeof(toastSub));
   toastActive = true;
-  toastUntil = millis() + 1400;
+  toastUntil = millis() + ms;
   markActivity();
 }
 
@@ -981,9 +1002,11 @@ void drawPageHome() {
   // State word + Risk Score (cleanly separated from remaining time)
   uint8_t riskPct = computeLocalRiskPct();
   char stateBuf[16];
-  if (currentAlert == ALERT_CRIT) snprintf(stateBuf, sizeof(stateBuf), "CRIT %u%%", (unsigned)riskPct);
+  if (!sessionCalibrated) {
+    if (calWaitWarmup || !gasWarmedUp()) snprintf(stateBuf, sizeof(stateBuf), "WARM %lus", (unsigned long)warmupRemainingS());
+    else strlcpy(stateBuf, "NOT CAL", sizeof(stateBuf));
+  } else if (currentAlert == ALERT_CRIT) snprintf(stateBuf, sizeof(stateBuf), "CRIT %u%%", (unsigned)riskPct);
   else if (currentAlert == ALERT_WARN) snprintf(stateBuf, sizeof(stateBuf), "WARN %u%%", (unsigned)riskPct);
-  else if (gasConfidence < 0.80f) snprintf(stateBuf, sizeof(stateBuf), "STAB %u%%", (unsigned)riskPct);
   else snprintf(stateBuf, sizeof(stateBuf), "SAFE %u%%", (unsigned)riskPct);
 
   u8g2.setFont(u8g2_font_6x10_tf);
@@ -1013,9 +1036,10 @@ void drawPageHome() {
   bool ok = validDht();
   float effMax = effTempMax(p);
   float effMin = effTempMin(p);
-  bool tBad = ok && (lastTemp > effMax || lastTemp < effMin);
-  bool hBad = ok && (lastHum >= p.humMax);
-  bool gBad = sessionCalibrated && !isProvisional() && (lastRatio < p.ratioWarn);
+  bool tBad = sessionCalibrated && ok && (lastTemp > effMax || lastTemp < effMin);
+  float humLim = !isnan(humBase) ? (humBase + HUM_DELTA_WARN) : p.humMax;
+  bool hBad = sessionCalibrated && ok && (lastHum >= humLim);
+  bool gBad = sessionCalibrated && gasWarmedUp() && (lastRatio < p.ratioWarn);
 
   u8g2.setFont(u8g2_font_5x7_tf);
   if (ok) snprintf(buf, sizeof(buf), "T %.1fC", lastTemp); else strlcpy(buf, "T --.-", sizeof(buf));
@@ -1048,7 +1072,20 @@ void drawPageHome() {
     u8g2.drawHLine(2, 44, 124);
     getActiveMessages(msg, sizeof(msg), msg2, sizeof(msg2));
     u8g2.setFont(u8g2_font_6x10_tf);
-    drawCentered(58, (currentAlert == ALERT_NONE && gasConfidence < 0.80f) ? "Gas stabilizing..." : msg2);
+    if (calWaitWarmup) {
+      char wbuf[24];
+      snprintf(wbuf, sizeof(wbuf), "Warmup %lus (1:Exit)", (unsigned long)warmupRemainingS());
+      drawCentered(58, wbuf);
+    } else if (!sessionCalibrated) {
+      drawCentered(58, "Hold BTN2 to Calib");
+    } else if (currentAlert == ALERT_NONE && !isnan(tempBase)) {
+      char gdur[12], nbuf[28];
+      fmtDuration(estGoodH, gdur, sizeof(gdur));
+      snprintf(nbuf, sizeof(nbuf), "Normal %.0fC: %s", tempBase, gdur);
+      drawCentered(58, nbuf);
+    } else {
+      drawCentered(58, msg2);
+    }
   }
 }
 
@@ -1151,9 +1188,9 @@ void drawBootCropMenu() {
   drawCentered(9, "SELECT CROP TYPE");
   u8g2.setDrawColor(1);
   for (uint8_t i = 0; i < MAX_PROFILES; i++) {
-    int y = 23 + i * 10;
+    int y = 22 + i * 9;
     if (i == menuSel) {
-      u8g2.drawBox(4, y - 8, 120, 10);
+      u8g2.drawBox(4, y - 7, 120, 9);
       u8g2.setDrawColor(0);
       u8g2.drawStr(8, y, profiles[i].name);
       u8g2.drawStr(100, y, "OK>");
@@ -1162,6 +1199,8 @@ void drawBootCropMenu() {
       u8g2.drawStr(8, y, profiles[i].name);
     }
   }
+  u8g2.setFont(u8g2_font_5x7_tf);
+  drawCentered(63, "1:Next  2:OK  3:Exit");
 }
 
 void drawBootCalibPrompt() {
@@ -1203,6 +1242,9 @@ void showLogoSplash(unsigned long ms) {
 void renderUI() {
   if (screenSleep) return;
   if (toastActive && deadlineReached(toastUntil)) toastActive = false;
+  if (bootStage == STAGE_CROP_MENU && currentAlert != ALERT_NONE) {
+    bootStage = STAGE_RUNNING;
+  }
   if (bootStage != STAGE_RUNNING && logoSplashUntil == 0 && (millis() - bootStageMs) > 25000UL) {
     bootStage = STAGE_RUNNING;
   }
@@ -1242,6 +1284,8 @@ void resetSessionPeaks() {
 void resetBatch() {
   consumedFrac = 0.0f; batchSec = 0.0f; remainingH = 999.0f;
   resetSessionPeaks();
+  sessionId++;
+  { time_t nt = time(nullptr); sessionStartTs = (nt > 1700000000) ? (uint32_t)nt : 0; }
   saveBatch();
 }
 
@@ -1268,9 +1312,23 @@ void setProfile(uint8_t idx, CmdSrc src) {
 
 void startCalibration(CmdSrc src) {
   if (calActive) return;
+  if (!validDht()) {
+    showToast("CALIB FAILED", "Check DHT11 wiring");
+    return;
+  }
+  if (!gasWarmedUp()) {
+    calWaitWarmup = true;
+    calWaitSrc = src;
+    bootStage = STAGE_RUNNING;
+    char wmsg[24];
+    snprintf(wmsg, sizeof(wmsg), "Wait %lus (BTN1:Exit)", (unsigned long)warmupRemainingS());
+    showToast("SENSOR WARMING UP", wmsg);
+    return;
+  }
+  calWaitWarmup = false;
   bootStage = STAGE_RUNNING;
   lastCtrlSrc = src;
-  calActive = true; calStep = 0; calSum = 0; calNextMs = millis();
+  calActive = true; calStep = 0; calSum = 0; calMinRs = 1e9f; calMaxRs = 0.0f; calNextMs = millis();
   alarmMuted = false;
   if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
   markActivity();
@@ -1279,29 +1337,46 @@ void startCalibration(CmdSrc src) {
 void calibrationTick() {
   if (!calActive || !deadlineReached(calNextMs)) return;
   calNextMs = millis() + 200;
-  calSum += correctedRs(readAdcVolts() * ADC_DIVIDER_RATIO);
+  float r = correctedRs(readAdcVolts() * ADC_DIVIDER_RATIO);
+  if (r < calMinRs) calMinRs = r;
+  if (r > calMaxRs) calMaxRs = r;
+  calSum += r;
   calStep++;
   if (calStep < CAL_STEPS) return;
 
   calActive = false;
   float base = calSum / (float)CAL_STEPS;
-  if (base < 5.0f || base > 2000.0f) {
+  if (base < 5.0f || base > 3000.0f) {
     showToast("CALIBRATION FAILED", "Check MQ135 wiring");
+    return;
+  }
+  if ((calMaxRs - calMinRs) / base > 0.25f) {
+    showToast("UNSTABLE GAS", "Hold air still & retry");
+    return;
+  }
+  if (!validDht()) {
+    showToast("CALIB FAILED", "Check DHT11 wiring");
     return;
   }
   rsCleanAir = base;
   rsCalibratedRef = base;
-  if (validDht()) tempBase = lastTemp;
+  emaRs = base;
+  lastRs = base;
+  lastRatio = 1.0f;
+  tempBase = lastTemp;
+  humBase = lastHum;
   sessionCalibrated = true;
   bufferFilled = false; bufferIndex = 0;
-  lastRatio = 1.0f; rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
+  rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
   localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
-  resetSessionPeaks();
+  resetBatch();
+  shelfTick(0.0f);
+  estGoodH = remainingH;
   saveSettings();
-  char msg[24];
-  if (!isnan(tempBase)) snprintf(msg, sizeof(msg), "T:%.1fC R:%.1fk", tempBase, rsCleanAir);
-  else snprintf(msg, sizeof(msg), "Base: %.2f kOhm", rsCleanAir);
-  showToast("CALIBRATION SAVED", msg);
+  char gdur[12], msg[24];
+  fmtDuration(estGoodH, gdur, sizeof(gdur));
+  snprintf(msg, sizeof(msg), "Normal %.0fC: %s", tempBase, gdur);
+  showToast("NEW SESSION", msg, 4500);
   eventTag = "calibrated";
   pushNow = true;
 }
@@ -1358,12 +1433,13 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
   if (!strcmp(cmd, "mute")) {
     bool v = o["value"] | true;
     alarmMuted = v;
-    if (v) { muteSinceMs = millis(); alertDismissed = true; }
+    if (v) { muteSinceMs = millis(); autoMuteDone = true; alertDismissed = true; }
+    else   { autoMuteDone = false; alertStartedMs = millis(); }
     showToast(v ? "ALARM MUTED" : "ALARM UNMUTED", "From app");
     return true;
   }
   if (!strcmp(cmd, "calibrate"))   { startCalibration(src); return true; }
-  if (!strcmp(cmd, "new_batch"))   { resetBatch(); showToast("NEW BATCH", "Shelf-life reset"); eventTag = "new_batch"; return true; }
+  if (!strcmp(cmd, "new_batch"))   { resetBatch(); showToast("NEW SESSION", "Shelf-life reset"); eventTag = "new_batch"; return true; }
   if (!strcmp(cmd, "reset_peaks")) { resetSessionPeaks(); showToast("SESSION RESET", "Peaks & Mute Cleared"); return true; }
   if (!strcmp(cmd, "lock"))        { cfg.lockManual = o["value"] | true; cfgVersion++; saveSettings(); showToast(cfg.lockManual ? "BUTTONS LOCKED" : "BUTTONS UNLOCKED", "Set from app"); return true; }
   if (!strcmp(cmd, "screen")) {
@@ -1619,7 +1695,9 @@ void refreshStatusJson() {
   }
   if (isnan(tempBase)) s["temp_base"] = nullptr;
   else s["temp_base"] = rnd(tempBase, 1);
-  s["temp_band"] = rnd(tempBandC, 1);
+  if (isnan(humBase)) s["hum_base"] = nullptr;
+  else s["hum_base"] = rnd(humBase, 1);
+  s["temp_band"] = rnd(TEMP_DELTA_WARN, 1);
   s["storage_mode"] = storageModeActive;
   s["target_days"] = targetStorageDays;
   s["gas_monitoring"] = sessionCalibrated;
@@ -1646,6 +1724,19 @@ void refreshStatusJson() {
   sh["remaining_txt"] = dur;
   sh["speed_x"] = rnd(lastRatePerH * p.shelfRefH, 2);
   sh["batch_s"] = (uint32_t)batchSec;
+  sh["session_id"] = sessionId;
+  sh["session_start_ts"] = sessionStartTs;
+  char egDur[14];
+  fmtDuration(estGoodH, egDur, sizeof(egDur));
+  sh["est_good_h"] = rnd(estGoodH, 2);
+  sh["est_good_txt"] = egDur;
+
+  JsonObject mon = d["monitoring"].to<JsonObject>();
+  const char* monState = calActive ? "calibrating"
+                       : (sessionCalibrated ? "active"
+                       : (!gasWarmedUp() ? "warmup" : "await_cal"));
+  mon["state"] = monState;
+  mon["gas_warmup_left_s"] = warmupRemainingS();
 
   JsonObject a = d["alert"].to<JsonObject>();
   a["level"] = (int)currentAlert;
@@ -2012,18 +2103,21 @@ void confirmCrop() {
   if (menuSel != currentProfileIdx) {
     setProfile(menuSel, SRC_MANUAL);
   } else {
-    tempBase = NAN;
-    sessionCalibrated = false;
-    bootStage = STAGE_CALIB_PROMPT;
-    bootStageMs = millis();
-    saveBatch();
+    bootStage = STAGE_RUNNING;
+    showToast("NO CHANGE", profiles[currentProfileIdx].name);
   }
 }
 
-// BTN1 (GPIO 25): Short = Page / Dismiss Alert / Menu Next | Long = Select Crop
+// BTN1 (GPIO 25): Short = Page / Dismiss Alert / Menu Next | Long = Open Crop Menu
 void onNavShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
+  if (calWaitWarmup) {
+    calWaitWarmup = false;
+    showToast("CALIB CANCELLED", "Wait for warm-up");
+    renderUI();
+    return;
+  }
   if (bootStage == STAGE_CROP_MENU) {
     menuSel = (menuSel + 1) % MAX_PROFILES;
     bootStageMs = millis();
@@ -2054,8 +2148,9 @@ void onNavLong() {
     return;
   }
   if (cfg.lockManual) { showToast("LOCKED BY APP", "Change crop in app"); renderUI(); return; }
-  setProfile((currentProfileIdx + 1) % MAX_PROFILES, SRC_MANUAL);
-  publishNow();
+  menuSel = currentProfileIdx;
+  bootStage = STAGE_CROP_MENU;
+  bootStageMs = millis();
   renderUI();
 }
 
@@ -2089,6 +2184,11 @@ void onActLong() {
 void onSysShort() {
   startBeep(25);
   markActivity();
+  if (bootStage == STAGE_CROP_MENU) {
+    bootStage = STAGE_RUNNING;
+    renderUI();
+    return;
+  }
   screenSleep = !screenSleep;
   u8g2.setPowerSave(screenSleep ? 1 : 0);
   if (!screenSleep) {
@@ -2259,6 +2359,9 @@ void loop() {
   }
 
   calibrationTick();
+  if (calWaitWarmup && gasWarmedUp() && !calActive) {
+    startCalibration(calWaitSrc);
+  }
 
   // ---- 2 Hz (500 ms) fast measurement / model / alert tick ----
   static unsigned long lastTickMs = millis();

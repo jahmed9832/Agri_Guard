@@ -54,7 +54,8 @@ class TelemetrySensorsIn(BaseModel):
     hum_pct: float | None = None
     dew_c: float | None = None
     temp_base: float | None = None
-    temp_band: float = 3.0
+    temp_band: float = 5.0
+    hum_base: float | None = None
     storage_mode: bool = False
     target_days: int = 0
     vout: float = 0.0
@@ -75,6 +76,9 @@ class TelemetryShelfIn(BaseModel):
     remaining_txt: str = "2d 0h"
     speed_x: float = 1.0
     batch_s: int = 0
+    session_id: int | None = None
+    est_good_h: float | None = None
+    est_good_txt: str | None = None
 
 
 class TelemetryAlertIn(BaseModel):
@@ -111,6 +115,7 @@ class TelemetryIn(BaseModel):
     shelf: TelemetryShelfIn = Field(default_factory=TelemetryShelfIn)
     alert: TelemetryAlertIn = Field(default_factory=TelemetryAlertIn)
     control: TelemetryControlIn = Field(default_factory=TelemetryControlIn)
+    monitoring: dict[str, Any] = Field(default_factory=dict)
     net: dict[str, Any] = Field(default_factory=dict)
 
 

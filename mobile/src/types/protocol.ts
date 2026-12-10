@@ -39,6 +39,7 @@ export interface TelemetryData {
     hum_pct: number | null;
     dew_c: number | null;
     temp_base?: number | null;
+    hum_base?: number | null;
     temp_band?: number;
     storage_mode?: boolean;
     target_days?: number;
@@ -56,6 +57,13 @@ export interface TelemetryData {
     remaining_txt: string;
     speed_x: number;
     batch_s: number;
+    session_id?: number;
+    est_good_h?: number;
+    est_good_txt?: string;
+  };
+  monitoring?: {
+    state?: 'warmup' | 'await_cal' | 'calibrating' | 'active';
+    gas_warmup_left_s?: number;
   };
   alert: {
     level: 0 | 1 | 2;

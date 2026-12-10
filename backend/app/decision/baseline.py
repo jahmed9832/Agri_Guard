@@ -83,6 +83,8 @@ def compute_baseline_decision(
     p = telemetry.profile
     s = telemetry.sensors
     sh = telemetry.shelf
+    mon = telemetry.monitoring or {}
+    mon_state = str(mon.get("state", "active") or "active")
 
     is_provisional = s.gas_confidence < 0.45
     ratio_span = max(p.ratio_warn - p.ratio_crit, 0.05)
@@ -100,6 +102,24 @@ def compute_baseline_decision(
     consumed = max(0.0, min(1.0, sh.consumed_pct / 100.0))
     remaining_h = round(min(9999.0, (1.0 - consumed) / max(rate_per_h, 1e-5)), 2)
 
+    if mon_state != "active":
+        msg = "WARMING UP" if mon_state == "warmup" else ("CALIBRATING" if mon_state == "calibrating" else "AWAITING CAL")
+        return DecisionOut(
+            device_id=telemetry.id,
+            ts=ts_unix,
+            seq_ref=telemetry.seq,
+            level=0,
+            risk=0.0,
+            remaining_h=remaining_h,
+            confidence=0.5,
+            msg=msg,
+            msg2="Hold BTN2 or Calibrate in App",
+            advice_en="Calibrate room baseline first to activate spoilage alerts.",
+            advice_bn="অ্যালার্ট চালু করতে প্রথমে রুমের স্বাভাবিক তাপমাত্রা ও গ্যাস ক্যালিব্রেট করুন।",
+            reasons=[],
+            cfg_version=telemetry.cfg_version,
+        )
+
     reasons: list[ReasonOut] = []
     if not is_provisional:
         if s.ratio < p.ratio_crit:
@@ -114,16 +134,25 @@ def compute_baseline_decision(
     if s.temp_c is None or s.hum_pct is None:
         reasons.append(ReasonOut(code="DHT_ERROR", weight=0.60, detail="DHT sensor reading unavailable"))
     else:
-        eff_max = (s.temp_base + s.temp_band) if s.temp_base is not None else p.temp_max
-        eff_min = (s.temp_base - s.temp_band) if s.temp_base is not None else p.temp_min
-        if s.temp_c > eff_max:
-            over = s.temp_c - eff_max
-            reasons.append(ReasonOut(code="TEMP_HIGH", weight=min(0.9, 0.5 + over * 0.08), detail=f"{s.temp_c:.1f}C > {eff_max:.1f}C limit"))
-        elif s.temp_c < eff_min:
-            reasons.append(ReasonOut(code="TEMP_LOW", weight=0.55, detail=f"{s.temp_c:.1f}C < {eff_min:.1f}C limit"))
+        if s.temp_base is not None:
+            warn_band = s.temp_band if s.temp_band > 0 else 5.0
+            delta_t = abs(s.temp_c - s.temp_base)
+            if delta_t >= warn_band * 2.0:
+                reasons.append(ReasonOut(code="TEMP_HIGH" if s.temp_c > s.temp_base else "TEMP_LOW", weight=0.90, detail=f"{s.temp_c:.1f}C vs normal {s.temp_base:.1f}C (±{warn_band*2:.0f}C)"))
+            elif delta_t >= warn_band:
+                reasons.append(ReasonOut(code="TEMP_HIGH" if s.temp_c > s.temp_base else "TEMP_LOW", weight=0.60, detail=f"{s.temp_c:.1f}C vs normal {s.temp_base:.1f}C (±{warn_band:.0f}C)"))
+        else:
+            eff_max = p.temp_max
+            eff_min = p.temp_min
+            if s.temp_c > eff_max:
+                over = s.temp_c - eff_max
+                reasons.append(ReasonOut(code="TEMP_HIGH", weight=min(0.9, 0.5 + over * 0.08), detail=f"{s.temp_c:.1f}C > {eff_max:.1f}C limit"))
+            elif s.temp_c < eff_min:
+                reasons.append(ReasonOut(code="TEMP_LOW", weight=0.55, detail=f"{s.temp_c:.1f}C < {eff_min:.1f}C limit"))
 
-        if s.hum_pct >= p.hum_max:
-            reasons.append(ReasonOut(code="HUMIDITY_HIGH", weight=0.50, detail=f"{s.hum_pct:.0f}% >= {p.hum_max:.0f}% max"))
+        hum_warn = (s.hum_base + 15.0) if s.hum_base is not None else p.hum_max
+        if s.hum_pct >= hum_warn:
+            reasons.append(ReasonOut(code="HUMIDITY_HIGH", weight=0.50, detail=f"{s.hum_pct:.0f}% >= {hum_warn:.0f}% max"))
 
     if consumed * 100.0 >= 90.0:
         reasons.append(ReasonOut(code="SHELF_CRIT", weight=0.90, detail=f"Shelf consumed {consumed*100:.0f}%"))

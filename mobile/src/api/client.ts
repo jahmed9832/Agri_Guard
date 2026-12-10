@@ -18,7 +18,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, retryAuth = tru
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const timeoutId = setTimeout(() => controller.abort(), 25000);
   try {
     const res = await fetch(`${apiUrl}${path}`, { ...init, headers, signal: controller.signal });
     if (res.status === 401 && retryAuth && !path.includes('/auth/')) {

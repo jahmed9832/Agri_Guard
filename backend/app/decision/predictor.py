@@ -130,6 +130,12 @@ class Predictor:
             telemetry.sensors.drop_per_min,
         )
         base = compute_baseline_decision(telemetry, ts_unix, anomalies=anomalies)
+        mon_state = str((telemetry.monitoring or {}).get("state", "active") or "active")
+        if mon_state != "active":
+            base.model = self.model_name
+            base.model_kind = self.model_kind
+            base.synthetic = self.synthetic
+            return base
 
         if self.clf is None or self.reg is None:
             return base

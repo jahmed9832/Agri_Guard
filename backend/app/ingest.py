@@ -84,9 +84,10 @@ async def ingest_telemetry(
     db.add(dec_row)
     db.commit()
 
-    # Alert lifecycle (skip opening duplicate historical alerts during buffered replay)
+    # Alert lifecycle (skip opening duplicate historical alerts during buffered replay or uncalibrated/warmup states)
+    mon_state = str((payload.monitoring or {}).get("state", "active") or "active")
     alert_evt = None
-    if not payload.buffered:
+    if not payload.buffered and mon_state == "active":
         alert_evt = process_alert_lifecycle(db, decision, now_ts=float(ts_unix))
         if alert_evt and alert_evt["action"] in ("opened", "updated"):
             await notifier.dispatch(
