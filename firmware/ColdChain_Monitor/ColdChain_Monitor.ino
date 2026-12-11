@@ -2085,8 +2085,8 @@ void netTask(void*) {
     bool https = ingestUrl.startsWith("https");
     bool began = https ? http.begin(secure, ingestUrl) : http.begin(plain, ingestUrl);
     if (!began) { backendState = 2; lastHttpCode = -1; continue; }
-    http.setConnectTimeout(3000);
-    http.setTimeout(4000);
+    http.setConnectTimeout(4000);
+    http.setTimeout(7000);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-Device-Key", key);
     http.addHeader("X-Device-Id", deviceId);
@@ -2135,12 +2135,12 @@ void netTask(void*) {
 }
 
 void initNetwork() {
+  WiFi.mode(WIFI_AP_STA);
+  delay(50);
   uint8_t mac[6];
   WiFi.macAddress(mac);
   snprintf(deviceId, sizeof(deviceId), "CC-%02X%02X%02X", mac[3], mac[4], mac[5]);
   snprintf(apName, sizeof(apName), "AgriGuard-%02X%02X", mac[4], mac[5]);
-
-  WiFi.mode(WIFI_AP_STA);
   WiFi.setAutoReconnect(true);
   WiFi.softAP(apName, AP_PASSWORD);
   if (cfg.wifiSsid[0]) WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
