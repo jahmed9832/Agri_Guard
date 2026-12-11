@@ -1,8 +1,20 @@
 /*
   ======================================================================
-   AGRIGUARD COLD-CHAIN & SPOILAGE DETECTOR  -  Firmware v4.3.2
+   AGRIGUARD COLD-CHAIN & SPOILAGE DETECTOR  -  Firmware v4.3.3
    ESP32 + MQ135 + DHT11 + 128x64 OLED (SH1106) + 3 buttons + LED + buzzer
   ======================================================================
+   v4.3.3 CHANGES (button responsiveness / smoothness):
+     - Buttons are now sampled by a dedicated high-priority FreeRTOS task
+       (2 ms sample period, 10 ms debounce). Short/Long events go into a
+       queue, so NO press can be lost even if loop() is busy with DHT,
+       OLED I2C transfer, WebServer, TLS, etc.
+     - loop() drains the button queue several times per cycle, so the
+       reaction latency is a few ms.
+     - Serial telemetry is now NON-BLOCKING (old Serial.println of a 1.5KB
+       JSON blocked loop() for ~130 ms every 2 s at 115200 baud).
+     - First press while logo splash is showing only skips the splash
+       (no accidental crop selection / mute).
+   ----------------------------------------------------------------------
    Libraries (Arduino Library Manager):
      - U8g2                      (olikraus)           >= 2.35
      - DHT sensor library        (Adafruit)           >= 1.4.6
@@ -52,7 +64,7 @@
 #include <time.h>
 #include <math.h>
 
-#define FW_VERSION "4.3.2"
+#define FW_VERSION "4.3.3"
 
 // ======================================================================
 //  USER CONFIG
@@ -109,6 +121,12 @@ constexpr uint32_t DHT_STALE_MS       = 30000;
 constexpr uint32_t DECISION_TTL_MS    = 15000;
 constexpr size_t   OFFLINE_MAX_LINES  = 2000;
 constexpr const char* OFFLINE_LOG_PATH = "/offline_buf.ndjson";
+
+// --- Button timing ---
+constexpr uint8_t       BTN_SAMPLE_MS      = 2;     // button task sample period
+constexpr uint8_t       BTN_STABLE_SAMPLES = 5;     // 5 x 2ms = 10ms press debounce
+constexpr uint8_t       BTN_RELEASE_SAMPLES = 20;   // 20 x 2ms = 40ms release debounce (prevents hold-bounce -> fake short press)
+constexpr unsigned long LONG_PRESS_MS      = 650;
 
 // ======================================================================
 //  SENSOR DRIVER ABSTRACTION (swap DHT11 -> DHT22 / SHT31 cleanly)
@@ -192,12 +210,10 @@ constexpr uint16_t R_SHELF_CRIT = 1 << 6;
 constexpr uint16_t R_RATE       = 1 << 7;
 constexpr uint16_t R_SENSOR     = 1 << 8;
 
-struct SmartButton {
-  uint8_t pin;
-  bool stableState, lastRawState;
-  unsigned long lastDebounceMs, pressStartMs;
-  bool longHandled;
-};
+// Button events produced by the button task, consumed by loop()
+enum BtnId   : uint8_t { BTN_ID_NAV = 0, BTN_ID_ACT = 1, BTN_ID_SYS = 2 };
+enum BtnType : uint8_t { BTN_SHORT = 0, BTN_LONG = 1 };
+struct BtnMsg { uint8_t id; uint8_t type; };
 
 struct CloudDecision {
   bool       valid = false;
@@ -309,6 +325,7 @@ bool calActive = false; uint8_t calStep = 0; float calSum = 0; unsigned long cal
 float calMinRs = 1e9f, calMaxRs = 0.0f;
 bool calWaitWarmup = false;
 bool gasAutoCalOnly = false;
+bool calForceThisRun = false;
 CmdSrc calWaitSrc = SRC_MANUAL;
 unsigned long bootMs = 0;
 
@@ -337,12 +354,12 @@ bool profilesRequested = false;
 bool littleFsReady = false;
 unsigned long lastOfflineReplayMs = 0;
 
-// SW buttons
-SmartButton btnNav = { BTN_NAV_PIN, HIGH, HIGH, 0, 0, false };
-SmartButton btnAct = { BTN_ACT_PIN, HIGH, HIGH, 0, 0, false };
-SmartButton btnSys = { BTN_SYS_PIN, HIGH, HIGH, 0, 0, false };
-constexpr unsigned long DEBOUNCE_MS   = 15;
-constexpr unsigned long LONG_PRESS_MS = 650;
+// button event queue (filled by buttonTask, drained by loop)
+QueueHandle_t btnQueue = nullptr;
+
+// non-blocking serial telemetry
+String serialOut;
+size_t serialPos = 0;
 
 void renderUI();
 void publishNow();
@@ -1359,36 +1376,15 @@ void startCalibration(CmdSrc src, bool force = false, bool gasOnly = false) {
     showToast("CALIB FAILED", "Check DHT11 wiring");
     return;
   }
-  if (!force && !gasWarmedUp()) {
-    // Calibrate Temp + Hum immediately so BTN2/app starts the session right away,
-    // while queuing MQ135 clean-air baseline capture for after heater warm-up.
+  if (!gasOnly && !force && !gasWarmedUp()) {
+    // Still run the 10-step calibration UI (~1.2s) so the user sees progress,
+    // calibrate Temp+Hum immediately, and queue gas baseline capture after warm-up.
     calWaitWarmup = true;
     calWaitSrc = src;
-    gasAutoCalOnly = false;
-    bootStage = STAGE_RUNNING;
-    lastCtrlSrc = src;
-    tempBase = lastTemp;
-    humBase = lastHum;
-    tempBandC = TEMP_DELTA_WARN;
-    sessionCalibrated = true;
-    gasCalibrated = false;
-    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
-    alarmMuted = false;
-    if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
-    markActivity();
-    resetBatch();
-    shelfTick(0.0f);
-    estGoodH = remainingH;
-    saveSettings();
-    char gdur[12], msg[24];
-    fmtDuration(estGoodH, gdur, sizeof(gdur));
-    snprintf(msg, sizeof(msg), "Normal %.0fC: %s", tempBase, gdur);
-    showToast("NEW SESSION", msg, 3500);
-    eventTag = "calibrated";
-    pushNow = true;
-    return;
+  } else {
+    calWaitWarmup = false;
   }
-  calWaitWarmup = false;
+  calForceThisRun = force;
   gasAutoCalOnly = gasOnly;
   bootStage = STAGE_RUNNING;
   lastCtrlSrc = src;
@@ -1410,7 +1406,36 @@ void calibrationTick() {
 
   calActive = false;
   bool wasGasOnly = gasAutoCalOnly;
+  bool wasForce = calForceThisRun;
   gasAutoCalOnly = false;
+  calForceThisRun = false;
+  if (!validDht()) {
+    showToast("CALIB FAILED", "Check DHT11 wiring");
+    return;
+  }
+
+  // If MQ135 is still warming up and not forced, finish Temp+Hum session calibration now
+  // and keep gasCalibrated=false until warm-up completes (no false gas alerts).
+  if (!wasForce && !gasWarmedUp()) {
+    tempBase = lastTemp;
+    humBase = lastHum;
+    tempBandC = TEMP_DELTA_WARN;
+    sessionCalibrated = true;
+    gasCalibrated = false;
+    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
+    resetBatch();
+    shelfTick(0.0f);
+    estGoodH = remainingH;
+    saveSettings();
+    char gdur[12], msg[24];
+    fmtDuration(estGoodH, gdur, sizeof(gdur));
+    snprintf(msg, sizeof(msg), "Normal %.0fC: %s", tempBase, gdur);
+    showToast("NEW SESSION", msg, 3500);
+    eventTag = "calibrated";
+    pushNow = true;
+    return;
+  }
+
   float base = calSum / (float)CAL_STEPS;
   if (base > CAL_MAX_BASE_KOHM) {
     showToast("MQ135 TOO WEAK", "Power MQ135 from 5V");
@@ -1422,10 +1447,6 @@ void calibrationTick() {
   }
   if ((calMaxRs - calMinRs) / base > 0.25f) {
     showToast("UNSTABLE GAS", "Hold air still & retry");
-    return;
-  }
-  if (!validDht()) {
-    showToast("CALIB FAILED", "Check DHT11 wiring");
     return;
   }
   rsCleanAir = base;
@@ -2237,13 +2258,36 @@ void pollSerialCommands() {
   }
 }
 
+// Non-blocking serial telemetry: only writes what fits into the UART TX buffer,
+// the rest is sent on the next loop() pass. Never stalls the main loop.
+void queueSerialTelemetry() {
+  if (!SERIAL_TELEMETRY) return;
+  if (serialPos < serialOut.length()) return;   // previous line still draining -> skip
+  serialOut = statusJson;
+  serialOut += '\n';
+  serialPos = 0;
+}
+
+void serialPump() {
+  if (serialPos >= serialOut.length()) return;
+  int room = Serial.availableForWrite();
+  if (room <= 0) return;
+  size_t rem = serialOut.length() - serialPos;
+  size_t n = ((size_t)room < rem) ? (size_t)room : rem;
+  Serial.write((const uint8_t*)serialOut.c_str() + serialPos, n);
+  serialPos += n;
+  if (serialPos >= serialOut.length()) { serialOut = ""; serialPos = 0; }
+}
+
 // ======================================================================
-//  BUTTONS
+//  BUTTONS  (dedicated task -> event queue -> loop dispatch)
 // ======================================================================
 bool wakeConsumed() {
   markActivity();
-  if (logoSplashUntil > 0) { logoSplashUntil = 0; }
   if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); return true; }
+  // First press during the logo splash only skips the splash (no accidental action)
+  if (logoSplashUntil > 0 && !deadlineReached(logoSplashUntil)) { logoSplashUntil = 0; return true; }
+  logoSplashUntil = 0;
   return false;
 }
 
@@ -2313,8 +2357,7 @@ void onActShort() {
     return;
   }
   if (bootStage == STAGE_CALIB_PROMPT) {
-    if (cfg.lockManual) { showToast("LOCKED BY APP", "Calibrate from app"); renderUI(); return; }
-    startCalibration(SRC_MANUAL);
+    showToast("HOLD BTN2", "Hold 0.65s to Calib", 1800);
     renderUI();
     return;
   }
@@ -2324,6 +2367,7 @@ void onActShort() {
   } else {
     alarmMuted = !alarmMuted;
     if (alarmMuted) muteSinceMs = millis();
+    autoMuteDone = true;   // user decided: don't let the 5s auto-mute override it
   }
   publishNow();
   renderUI();
@@ -2363,18 +2407,53 @@ void onSysLong() {
   renderUI();
 }
 
-void pollButton(SmartButton& b, void (*onShort)(), void (*onLong)()) {
-  bool raw = digitalRead(b.pin);
-  unsigned long now = millis();
-  if (raw != b.lastRawState) { b.lastDebounceMs = now; b.lastRawState = raw; }
-  if ((now - b.lastDebounceMs) > DEBOUNCE_MS) {
-    if (raw != b.stableState) {
-      b.stableState = raw;
-      if (b.stableState == LOW) { b.pressStartMs = now; b.longHandled = false; }
-      else if (!b.longHandled && onShort) onShort();
-    } else if (b.stableState == LOW && !b.longHandled && (now - b.pressStartMs >= LONG_PRESS_MS)) {
-      b.longHandled = true;
-      if (onLong) onLong();
+// High-priority sampler: 2 ms period, 10 ms debounce, never blocked by loop().
+// Short press = event on release; long press = event as soon as hold >= LONG_PRESS_MS.
+void buttonTask(void*) {
+  struct BtnState { uint8_t pin; bool pressed; uint8_t cnt; bool longSent; uint32_t pressMs; };
+  BtnState b[3] = {
+    { (uint8_t)BTN_NAV_PIN, false, 0, false, 0 },
+    { (uint8_t)BTN_ACT_PIN, false, 0, false, 0 },
+    { (uint8_t)BTN_SYS_PIN, false, 0, false, 0 }
+  };
+  for (;;) {
+    uint32_t now = millis();
+    for (uint8_t i = 0; i < 3; i++) {
+      bool raw = (digitalRead(b[i].pin) == LOW);
+      if (raw != b[i].pressed) {
+        uint8_t needed = raw ? BTN_STABLE_SAMPLES : BTN_RELEASE_SAMPLES;
+        if (++b[i].cnt >= needed) {
+          b[i].cnt = 0;
+          b[i].pressed = raw;
+          if (raw) {
+            b[i].pressMs = now;
+            b[i].longSent = false;
+          } else if (!b[i].longSent) {
+            BtnMsg m = { i, BTN_SHORT };
+            xQueueSend(btnQueue, &m, 0);
+          }
+        }
+      } else {
+        b[i].cnt = 0;
+        if (b[i].pressed && !b[i].longSent && (now - b[i].pressMs) >= LONG_PRESS_MS) {
+          b[i].longSent = true;
+          BtnMsg m = { i, BTN_LONG };
+          xQueueSend(btnQueue, &m, 0);
+        }
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(BTN_SAMPLE_MS));
+  }
+}
+
+void handleButtonEvents() {
+  if (!btnQueue) return;
+  BtnMsg m;
+  while (xQueueReceive(btnQueue, &m, 0) == pdTRUE) {
+    switch (m.id) {
+      case BTN_ID_NAV: if (m.type == BTN_SHORT) onNavShort(); else onNavLong(); break;
+      case BTN_ID_ACT: if (m.type == BTN_SHORT) onActShort(); else onActLong(); break;
+      case BTN_ID_SYS: if (m.type == BTN_SHORT) onSysShort(); else onSysLong(); break;
     }
   }
 }
@@ -2399,6 +2478,10 @@ void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(LED_RED_PIN, LOW); digitalWrite(LED_YEL_PIN, LOW);
   digitalWrite(LED_GRN_PIN, LOW); digitalWrite(BUZZER_PIN, LOW);
+
+  // Button sampler task: start early so presses during boot are not lost
+  btnQueue = xQueueCreate(16, sizeof(BtnMsg));
+  xTaskCreatePinnedToCore(buttonTask, "btn", 3072, nullptr, 4, nullptr, 1);
 
   analogReadResolution(12);
   analogSetPinAttenuation(MQ135_PIN, ADC_11db);
@@ -2451,21 +2534,24 @@ void setup() {
   showLogoSplash(1200);
   refreshStatusJson();
   renderUI();
+
+  // Drop any presses that happened while booting (bounce / held button at power-on)
+  xQueueReset(btnQueue);
 }
 
 void loop() {
   esp_task_wdt_reset();
   unsigned long now = millis();
 
-  // ---- manual controls (polled first for zero latency) ----
-  pollButton(btnNav, onNavShort, onNavLong);
-  pollButton(btnAct, onActShort, onActLong);
-  pollButton(btnSys, onSysShort, onSysLong);
+  // ---- manual controls first (zero latency: events were captured by buttonTask) ----
+  handleButtonEvents();
 
   // ---- communication ----
   server.handleClient();
+  handleButtonEvents();
   wsServer.loop();
   pollSerialCommands();
+  serialPump();
 
   for (;;) {
     String cmd;
@@ -2501,7 +2587,7 @@ void loop() {
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
   }
 
-  // ---- Climate sensor every 2.0 s (matches Adafruit DHT11 cache) ----
+  // ---- Climate sensor every 2.1 s (matches Adafruit DHT11 cache) ----
   static unsigned long lastDhtMs = 0;
   if (!calActive && now - lastDhtMs >= 2100) {
     lastDhtMs = now;
@@ -2512,6 +2598,7 @@ void loop() {
       if (t > maxTempSession) maxTempSession = t;
       if (h > maxHumSession) maxHumSession = h;
     }
+    handleButtonEvents();   // DHT read blocks ~25ms: serve any queued press right after
   }
 
   calibrationTick();
@@ -2581,10 +2668,12 @@ void loop() {
       pushNow = false;
       queueCloudSend(statusJson);
     }
-    if (SERIAL_TELEMETRY && halfSecCounter % 4 == 0) Serial.println(statusJson);
+    if (halfSecCounter % 10 == 0) queueSerialTelemetry();   // every 5 s, drained non-blocking
+    handleButtonEvents();
   }
 
   // ---- outputs + display ----
+  handleButtonEvents();
   updateOutputs();
   static unsigned long lastUiMs = 0;
   uint32_t uiEvery = (currentAlert != ALERT_NONE || toastActive) ? 100 : 250;
