@@ -91,9 +91,9 @@ constexpr float NH3_B               = -2.473f;
 constexpr bool  USE_TH_COMPENSATION = true;
 
 // --- Quick-start & alert behaviour ---
-constexpr uint32_t GAS_WARMUP_S       = 180;    // 3 min MQ135 heater warm-up before gas alerts
-constexpr uint32_t PROVISIONAL_S      = 180;
-constexpr uint32_t STABILIZE_S        = 180;
+constexpr uint32_t GAS_WARMUP_S       = 600;    // 10 min MQ135 heater warm-up before gas alerts
+constexpr uint32_t PROVISIONAL_S      = 600;
+constexpr uint32_t STABILIZE_S        = 600;
 constexpr float    PROVISIONAL_DROP   = 0.25f;
 constexpr float    RATE_WARN_PER_MIN  = 0.12f;
 constexpr float    TEMP_DELTA_WARN    = 5.0f;   // +/- 5C from calibrated normal -> WARN
@@ -772,7 +772,7 @@ AlertLevel levelFromReasons(uint16_t r) {
   bool gasAny  = r & (R_GAS_WARN | R_GAS_CRIT);
   bool climate = r & (R_TEMP_HI | R_HUM_HI);
   if (r & (R_GAS_CRIT | R_SHELF_CRIT)) return ALERT_CRIT;
-  if (!isnan(tempBase) && validDht() && fabsf(lastTemp - tempBase) >= (tempBandC * 2.0f)) return ALERT_CRIT;
+  if (!isnan(tempBase) && validDht() && fabsf(lastTemp - tempBase) >= TEMP_DELTA_CRIT) return ALERT_CRIT;
   if (!isnan(humBase) && validDht() && (lastHum - humBase) >= HUM_DELTA_CRIT) return ALERT_CRIT;
   if (gasAny && climate) return ALERT_CRIT;
   if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE | R_SENSOR)) return ALERT_WARN;
@@ -1491,7 +1491,7 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     return true;
   }
   if (!strcmp(cmd, "new_batch"))   { resetBatch(); showToast("NEW SESSION", "Shelf-life reset"); eventTag = "new_batch"; return true; }
-  if (!strcmp(cmd, "reset_peaks")) { resetSessionPeaks(); showToast("SESSION RESET", "Peaks & Mute Cleared"); return true; }
+  if (!strcmp(cmd, "reset_peaks")) { resetSessionPeaks(); showToast("SESSION RESET", "Peaks cleared"); return true; }
   if (!strcmp(cmd, "lock"))        { cfg.lockManual = o["value"] | true; cfgVersion++; saveSettings(); showToast(cfg.lockManual ? "BUTTONS LOCKED" : "BUTTONS UNLOCKED", "Set from app"); return true; }
   if (!strcmp(cmd, "screen")) {
     bool on = o["value"] | true;
@@ -2318,7 +2318,7 @@ void onSysLong() {
   if (wakeConsumed()) { renderUI(); return; }
   lastCtrlSrc = SRC_MANUAL;
   resetSessionPeaks();
-  showToast("SESSION RESET", "Peaks & Mute Cleared");
+  showToast("SESSION RESET", "Peaks cleared");
   publishNow();
   renderUI();
 }
@@ -2463,7 +2463,7 @@ void loop() {
 
   // ---- Climate sensor every 2.0 s (matches Adafruit DHT11 cache) ----
   static unsigned long lastDhtMs = 0;
-  if (!calActive && now - lastDhtMs >= 2000) {
+  if (!calActive && now - lastDhtMs >= 2100) {
     lastDhtMs = now;
     float t, h;
     if (climateSensor->read(t, h)) {
