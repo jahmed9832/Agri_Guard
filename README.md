@@ -4,6 +4,8 @@
 
 It integrates **ESP32 edge hardware**, a **FastAPI + Multi-Sensor ML backend**, and a **bilingual (Bangla + English) Expo React Native mobile app** with sub-second WebSocket synchronization, offline store-and-forward resilience, and built-in research benchmarking.
 
+> 📄 **Research Paper:** [AgriGuard_Research_Paper.pdf](docs/AgriGuard_Research_Paper.pdf) — *"AgriGuard: Sensing Spoilage Before It Shows. A Calibration-Aware, Offline-Resilient IoT and Physics-Informed Learning Framework for Post-Harvest Cold Chains"*
+
 ---
 
 ## 1. Core Purpose & Problem Statement
@@ -109,7 +111,7 @@ Agri_Guard/
 │   ├── scripts/simulator.py            # Hardware-free device emulator
 │   └── tests/                          # pytest suite
 ├── mobile/                             # Expo Router TypeScript app (Expo Go ready)
-└── docs/                               # PROTOCOL.md, ARCHITECTURE.md, RESEARCH_NOTES.md
+└── docs/                               # PROTOCOL.md, ARCHITECTURE.md, AgriGuard_Research_Paper.pdf
 ```
 
 ---
