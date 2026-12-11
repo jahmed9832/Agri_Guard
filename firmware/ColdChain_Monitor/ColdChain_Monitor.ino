@@ -1129,7 +1129,8 @@ void drawPageDetail() {
   bool wOk = (WiFi.status() == WL_CONNECTED);
   bool cOk = (wsCloudConnected || backendState == 1);
   bool aOk = (wsServer.connectedClients() > 0 || appOnlineBackend);
-  snprintf(buf, sizeof(buf), "W:%s C:%s A:%s", wOk ? "OK" : "AP", cOk ? "OK" : "NO", aOk ? "ON" : "--");
+  if (wOk) snprintf(buf, sizeof(buf), "W:OK C:%s A:%s", cOk ? "OK" : "NO", aOk ? "ON" : "--");
+  else     snprintf(buf, sizeof(buf), "AP:%s (123)", apName);
   u8g2.drawStr(2, 38, buf);
 
   // Tiny ratio sparkline
@@ -2436,9 +2437,9 @@ void loop() {
     replayOfflineSamples();
   }
 
-  // ---- Wi-Fi retry ----
+  // ---- Wi-Fi retry (60s backoff; pause while phone is connected to AP so AP stays rock-solid) ----
   static unsigned long lastWifiTry = 0;
-  if (cfg.wifiSsid[0] && WiFi.status() != WL_CONNECTED && now - lastWifiTry > 15000) {
+  if (cfg.wifiSsid[0] && WiFi.status() != WL_CONNECTED && WiFi.softAPgetStationNum() == 0 && now - lastWifiTry > 60000UL) {
     lastWifiTry = now;
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
   }

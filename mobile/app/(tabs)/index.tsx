@@ -203,7 +203,9 @@ export default function HomeScreen() {
       } else {
         const res = await api.sendCommand(primary.id, cmd, payload);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        if (cmd === 'calibrate' && pTel?.monitoring?.state === 'warmup') {
+        if (!hwOnline) {
+          setCmdBanner(`⚠ ESP32 Offline! Connect phone to AgriGuard AP & tap Connect / Wi-Fi`);
+        } else if (cmd === 'calibrate' && pTel?.monitoring?.state === 'warmup') {
           setCmdBanner(`⏳ MQ135 warming (${pTel.monitoring.gas_warmup_left_s ?? 0}s) — auto-calibrates after`);
         } else if (res.state === 'sent') {
           setCmdBanner(`✓ ${label || cmd} sent to ${primary.name}`);
