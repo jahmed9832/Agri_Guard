@@ -91,9 +91,9 @@ constexpr float NH3_B               = -2.473f;
 constexpr bool  USE_TH_COMPENSATION = true;
 
 // --- Quick-start & alert behaviour ---
-constexpr uint32_t GAS_WARMUP_S       = 600;    // 10 min MQ135 heater warm-up before gas alerts
-constexpr uint32_t PROVISIONAL_S      = 600;
-constexpr uint32_t STABILIZE_S        = 600;
+constexpr uint32_t GAS_WARMUP_S       = 180;    // 3 min MQ135 heater warm-up before gas alerts
+constexpr uint32_t PROVISIONAL_S      = 180;
+constexpr uint32_t STABILIZE_S        = 180;
 constexpr float    PROVISIONAL_DROP   = 0.25f;
 constexpr float    RATE_WARN_PER_MIN  = 0.12f;
 constexpr float    TEMP_DELTA_WARN    = 5.0f;   // +/- 5C from calibrated normal -> WARN
