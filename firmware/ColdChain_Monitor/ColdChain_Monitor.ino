@@ -78,6 +78,7 @@ constexpr int VBAT_PIN    = 35;  // optional battery divider (100k+100k) on ADC1
 
 // --- Sensor selection (change DHT11 -> DHT22 for research-grade accuracy) ---
 #define CLIMATE_SENSOR_TYPE DHT11
+constexpr bool  HAS_BATTERY         = false;  // set true only if VBAT divider is wired
 constexpr float VBAT_DIVIDER_RATIO  = 2.0f;
 
 // --- MQ135 electrical constants ---
@@ -268,7 +269,7 @@ int bufferIndex = 0;
 bool bufferFilled = false;
 float rateHist[7];
 uint8_t rateCount = 0;
-constexpr int TREND_N = 64;
+constexpr int TREND_N = 60;
 uint8_t trend[TREND_N];
 int trendCount = 0;
 
@@ -559,7 +560,9 @@ void replayOfflineSamples() {
                    : (LittleFS.exists("/offline_buf_prev.ndjson") ? "/offline_buf_prev.ndjson" : nullptr);
   if (!path) { xSemaphoreGive(fsMutex); return; }
 
-  static uint32_t replayOff = 0;
+  static uint32_t replayOffCur = 0, replayOffPrev = 0;
+  bool isPrev = !LittleFS.exists(OFFLINE_LOG_PATH);
+  uint32_t& replayOff = isPrev ? replayOffPrev : replayOffCur;
   File f = LittleFS.open(path, FILE_READ);
   if (!f) { xSemaphoreGive(fsMutex); return; }
   if (replayOff > f.size()) replayOff = 0;
@@ -627,6 +630,7 @@ float smoothRs(float newRs) {
 }
 
 float readBatteryVolts() {
+  if (!HAS_BATTERY) return NAN;
   uint32_t mv = analogReadMilliVolts(VBAT_PIN);
   float v = (mv / 1000.0f) * VBAT_DIVIDER_RATIO;
   if (v < 2.5f || v > 5.0f) return NAN; // unconnected pin
@@ -892,10 +896,17 @@ void getLocalMessages(char* msg, size_t n1, char* msg2, size_t n2) {
 }
 
 void getActiveMessages(char* msg, size_t n1, char* msg2, size_t n2) {
-  if (currentAlert != ALERT_NONE && hasFreshCloudDecision() && cloudDec.msg[0]) {
-    strlcpy(msg, cloudDec.msg, n1);
-    strlcpy(msg2, cloudDec.msg2[0] ? cloudDec.msg2 : "Check AgriGuard", n2);
-    return;
+  if (currentAlert != ALERT_NONE && hasFreshCloudDecision()) {
+    char cMsg[16], cMsg2[20];
+    xSemaphoreTake(jsonMutex, portMAX_DELAY);
+    strlcpy(cMsg, cloudDec.msg, sizeof(cMsg));
+    strlcpy(cMsg2, cloudDec.msg2, sizeof(cMsg2));
+    xSemaphoreGive(jsonMutex);
+    if (cMsg[0]) {
+      strlcpy(msg, cMsg, n1);
+      strlcpy(msg2, cMsg2[0] ? cMsg2 : "Check AgriGuard", n2);
+      return;
+    }
   }
   getLocalMessages(msg, n1, msg2, n2);
 }
@@ -989,8 +1000,8 @@ void drawHeader() {
   u8g2.setDrawColor(1);
   u8g2.drawBox(0, 0, 128, 11);
   u8g2.setDrawColor(0);
-  u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(2, 9, hdr);
+  u8g2.setFont(u8g2_font_5x7_tf);
+  u8g2.drawStr(2, 8, hdr);
   drawWifiIcon(52);
   u8g2.setFont(u8g2_font_5x7_tf);
   // Cloud 'C' indicator (solid box = Render connected)
@@ -1117,9 +1128,9 @@ void drawPageDetail() {
   drawHeader();
   u8g2.setFont(u8g2_font_5x7_tf);
   if (validDht()) {
-    snprintf(buf, sizeof(buf), "T:%.1fC  H:%.0f%%  Dew:%.1f", lastTemp, lastHum, lastDewPt);
+    snprintf(buf, sizeof(buf), "T:%.1f H:%.0f%% D:%.1f", lastTemp, lastHum, lastDewPt);
   } else {
-    strlcpy(buf, "T:--.-   H:--%  ERR", sizeof(buf));
+    strlcpy(buf, "T:--.- H:--%  ERR", sizeof(buf));
   }
   u8g2.drawStr(2, 20, buf);
 
@@ -1167,7 +1178,7 @@ void drawAlertScreen() {
   fmtDuration(remainingH, dur, sizeof(dur));
   const Profile& p = profiles[currentProfileIdx];
 
-  bool invert = (currentAlert == ALERT_CRIT) && (((millis() / 300) % 2) == 0);
+  bool invert = (currentAlert == ALERT_CRIT) && (((millis() / 250) % 2) == 0);
   if (invert) {
     u8g2.setDrawColor(1);
     u8g2.drawBox(0, 0, 128, 64);
@@ -1194,7 +1205,7 @@ void drawCalibration() {
   char buf[24];
   uint8_t pct = (calStep * 100) / CAL_STEPS;
   u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(6, 15, "CLEAN-AIR CALIBRATION");
+  drawCentered(15, "GAS+TEMP CALIB");
   u8g2.drawStr(6, 28, "Keep in fresh air...");
   u8g2.drawFrame(6, 36, 116, 12);
   int fillW = (112 * pct) / 100;
@@ -1240,7 +1251,7 @@ void drawBootCalibPrompt() {
   drawCentered(9, profiles[currentProfileIdx].name);
   u8g2.setDrawColor(1);
   drawCentered(27, "CALIBRATE ROOM T&GAS");
-  drawCentered(41, "Hold BTN2 (1.5s)");
+  drawCentered(41, "Hold BTN2 (0.9s)");
   u8g2.setFont(u8g2_font_5x7_tf);
   drawCentered(57, "BTN1: Skip to Monitor");
 }
@@ -1305,7 +1316,6 @@ void resetSessionPeaks() {
   minRatioSession = lastRatio;
   maxTempSession  = isnan(lastTemp) ? -99.0f : lastTemp;
   maxHumSession   = isnan(lastHum) ? 0.0f : lastHum;
-  alarmMuted = false;
 }
 
 void resetBatch() {
@@ -1475,7 +1485,11 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     showToast(v ? "ALARM MUTED" : "ALARM UNMUTED", "From app");
     return true;
   }
-  if (!strcmp(cmd, "calibrate"))   { startCalibration(src, o["force"] | false); return true; }
+  if (!strcmp(cmd, "calibrate")) {
+    startCalibration(src, o["force"] | false);
+    if (!calActive && !calWaitWarmup) { err = "calibration refused"; return false; }
+    return true;
+  }
   if (!strcmp(cmd, "new_batch"))   { resetBatch(); showToast("NEW SESSION", "Shelf-life reset"); eventTag = "new_batch"; return true; }
   if (!strcmp(cmd, "reset_peaks")) { resetSessionPeaks(); showToast("SESSION RESET", "Peaks & Mute Cleared"); return true; }
   if (!strcmp(cmd, "lock"))        { cfg.lockManual = o["value"] | true; cfgVersion++; saveSettings(); showToast(cfg.lockManual ? "BUTTONS LOCKED" : "BUTTONS UNLOCKED", "Set from app"); return true; }
@@ -2005,7 +2019,9 @@ void startCloudWs() {
   uint16_t port = 80;
   if (!parseBackendHostPort(cfg.backendUrl, isSsl, host, port, basePath)) return;
   String wsPath = "/ws/device?id=" + String(deviceId) + "&key=" + String(cfg.deviceKey);
-  wsClient.setExtraHeaders((String("X-Device-Key: ") + cfg.deviceKey).c_str());
+  static char hdrBuf[64];
+  snprintf(hdrBuf, sizeof(hdrBuf), "X-Device-Key: %s", cfg.deviceKey);
+  wsClient.setExtraHeaders(hdrBuf);
   if (isSsl) wsClient.beginSSL(host.c_str(), port, wsPath.c_str());
   else wsClient.begin(host.c_str(), port, wsPath.c_str());
   wsClient.onEvent(wsClientEvent);
@@ -2067,7 +2083,8 @@ void netTask(void*) {
     if (wsCloudConnected) continue;
 
     unsigned long now = millis();
-    bool due = pushNow || (now - lastPost >= (unsigned long)intervalS * 1000UL);
+    unsigned long gap = (backendState == 2) ? 15000UL : (unsigned long)intervalS * 1000UL;
+    bool due = (pushNow && backendState != 2) || (now - lastPost >= gap);
     if (!due) continue;
     pushNow = false; lastPost = now;
 
@@ -2170,7 +2187,7 @@ void initNetwork() {
   wsServer.begin();
   wsServer.onEvent(wsServerEvent);
 
-  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "net", 20480, nullptr, 1, nullptr, 0);
 }
 
 void pollSerialCommands() {
@@ -2444,9 +2461,9 @@ void loop() {
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
   }
 
-  // ---- Climate sensor every 1.5 s ----
+  // ---- Climate sensor every 2.0 s (matches Adafruit DHT11 cache) ----
   static unsigned long lastDhtMs = 0;
-  if (!calActive && now - lastDhtMs >= 1500) {
+  if (!calActive && now - lastDhtMs >= 2000) {
     lastDhtMs = now;
     float t, h;
     if (climateSensor->read(t, h)) {
@@ -2523,8 +2540,6 @@ void loop() {
     if (wsCloudConnected && ((halfSecCounter % (cfg.postIntervalS * 2) == 0) || pushNow)) {
       pushNow = false;
       queueCloudSend(statusJson);
-    } else if (!wsCloudConnected && cfg.backendUrl[0] && backendState == 2 && (halfSecCounter % 20 == 0)) {
-      bufferOfflineSample(statusJson);
     }
     if (SERIAL_TELEMETRY && halfSecCounter % 4 == 0) Serial.println(statusJson);
   }
@@ -2532,5 +2547,7 @@ void loop() {
   // ---- outputs + display ----
   updateOutputs();
   static unsigned long lastUiMs = 0;
-  if (now - lastUiMs >= 250) { lastUiMs = now; renderUI(); }
+  uint32_t uiEvery = (currentAlert != ALERT_NONE || toastActive) ? 100 : 250;
+  if (now - lastUiMs >= uiEvery) { lastUiMs = now; renderUI(); }
+  delay(1);
 }
