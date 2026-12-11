@@ -62,6 +62,7 @@ interface AppState {
   setDeviceKey: (key: string) => void;
   setWsConnected: (ok: boolean) => void;
   setDevices: (devs: DeviceSummary[]) => void;
+  removeDevice: (deviceId: string) => void;
 
   ingestTelemetry: (deviceId: string, data: TelemetryData) => void;
   ingestDecision: (dec: DecisionPayload) => void;
@@ -124,6 +125,12 @@ export const useAppStore = create<AppState>()(
       setWsConnected: (wsConnected) => set({ wsConnected }),
       setDevices: (devices) =>
         set({ devices: devices.length > 0 ? devices : [DEFAULT_DEVICE] }),
+
+      removeDevice: (deviceId) =>
+        set((s) => {
+          const next = s.devices.filter((d) => d.id !== deviceId);
+          return { devices: next.length > 0 ? next : [DEFAULT_DEVICE] };
+        }),
 
       ingestTelemetry: (deviceId, data) =>
         set((s) => {

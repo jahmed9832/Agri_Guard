@@ -74,6 +74,11 @@ export const api = {
       body: JSON.stringify({ device_id, name }),
     }),
 
+  deleteDevice: (deviceId: string) =>
+    apiFetch<{ ok: boolean; deleted: string }>(`/api/v1/devices/${deviceId}`, {
+      method: 'DELETE',
+    }),
+
   getLatest: (deviceId: string) => apiFetch<any>(`/api/v1/devices/${deviceId}/latest`),
 
   getTelemetry: (deviceId: string, hours = 6) =>

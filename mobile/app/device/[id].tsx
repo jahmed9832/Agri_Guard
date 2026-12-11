@@ -180,7 +180,7 @@ export default function DeviceDetailScreen() {
 
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 24) + 32 }}
+        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 28) + 48 }}
       >
         {tab === 'live' && (
           <>
@@ -337,7 +337,7 @@ export default function DeviceDetailScreen() {
               <Text style={[styles.h3, { color: theme.text }]}>{t('control.start_session')}</Text>
               <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 8 }}>{t('control.select_crop')}</Text>
               <View style={styles.cropGrid}>
-                {(profiles.length ? profiles : [{ code: 'VEG' }, { code: 'FRUIT' }, { code: 'MILK' }, { code: 'GRAIN' }] as any[]).map((p) => (
+                {(profiles.length ? profiles : [{ idx: 0, code: 'VEG' }, { idx: 1, code: 'FRUIT' }, { idx: 2, code: 'MILK' }, { idx: 3, code: 'GRAIN' }] as any[]).map((p, i) => (
                   <Pressable
                     key={p.code}
                     style={[
@@ -347,7 +347,10 @@ export default function DeviceDetailScreen() {
                         borderColor: theme.border,
                       },
                     ]}
-                    onPress={() => setSelectedCrop(p.code)}
+                    onPress={() => {
+                      setSelectedCrop(p.code);
+                      sendCmd('set_profile', { idx: p.idx ?? i });
+                    }}
                   >
                     <Text style={{ color: selectedCrop === p.code ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
                       {p.code}

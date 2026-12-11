@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { Activity, Droplets, Flame, Plus, Settings2, Sliders, Thermometer, VolumeX, Wifi, WifiOff } from 'lucide-react-native';
+import { Activity, Droplets, Flame, Plus, Settings2, Sliders, Thermometer, Trash2, VolumeX, Wifi, WifiOff } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -36,6 +36,7 @@ export default function HomeScreen() {
   const deviceKey = useAppStore((s) => s.deviceKey);
   const devices = useAppStore((s) => s.devices);
   const setDevices = useAppStore((s) => s.setDevices);
+  const removeDevice = useAppStore((s) => s.removeDevice);
   const setAuth = useAppStore((s) => s.setAuth);
   const telemetryByDevice = useAppStore((s) => s.telemetryByDevice);
   const decisionByDevice = useAppStore((s) => s.decisionByDevice);
@@ -140,10 +141,33 @@ export default function HomeScreen() {
   }, [token]);
 
   const sortedDevices = [...devices].sort((a, b) => {
+    const oa = (a.online || (lastSeenByDevice[a.id] && Date.now() - lastSeenByDevice[a.id] < 20000)) ? 1 : 0;
+    const ob = (b.online || (lastSeenByDevice[b.id] && Date.now() - lastSeenByDevice[b.id] < 20000)) ? 1 : 0;
+    if (ob !== oa) return ob - oa;
+    if (a.id === DEFAULT_DEVICE_ID && b.id !== DEFAULT_DEVICE_ID) return -1;
+    if (b.id === DEFAULT_DEVICE_ID && a.id !== DEFAULT_DEVICE_ID) return 1;
     const la = decisionByDevice[a.id]?.level ?? telemetryByDevice[a.id]?.alert?.level ?? 0;
     const lb = decisionByDevice[b.id]?.level ?? telemetryByDevice[b.id]?.alert?.level ?? 0;
     return lb - la;
   });
+
+  const confirmDeleteDevice = (id: string, name: string) => {
+    Alert.alert(
+      'Remove Device',
+      `Delete "${name}" (${id}) from dashboard?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            await api.deleteDevice(id).catch(() => {});
+            removeDevice(id);
+          },
+        },
+      ]
+    );
+  };
 
   let nFresh = 0;
   let nWatch = 0;
@@ -227,7 +251,7 @@ export default function HomeScreen() {
 
       <ScrollView
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadDevices} />}
-        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 20) + 20 }}
+        contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 24) + 48 }}
       >
         {!primary ? (
           <View style={styles.empty}>
@@ -250,6 +274,11 @@ export default function HomeScreen() {
                     {primary.name}
                   </Text>
                   <StatusBadge level={pLvl} theme={theme} />
+                  {sortedDevices.length > 1 && (
+                    <Pressable onPress={() => confirmDeleteDevice(primary.id, primary.name)} hitSlop={8}>
+                      <Trash2 size={15} color={theme.textMuted} />
+                    </Pressable>
+                  )}
                 </View>
                 <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
                   {pTel?.profile?.code ?? 'VEG'} • {primary.id}
@@ -418,6 +447,9 @@ export default function HomeScreen() {
                     <View style={styles.cardHeader}>
                       <Text style={[styles.devName, { color: theme.text }]}>{item.name}</Text>
                       <StatusBadge level={lvl} theme={theme} />
+                      <Pressable onPress={() => confirmDeleteDevice(item.id, item.name)} hitSlop={8}>
+                        <Trash2 size={15} color={Brand.critical} />
+                      </Pressable>
                     </View>
                     <Text style={{ color: theme.textMuted, fontSize: 12 }}>{tel?.profile?.code ?? 'VEG'} • {item.id}</Text>
                   </View>

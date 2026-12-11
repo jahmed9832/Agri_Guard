@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.auth import get_current_user, hash_device_key
 from app.config import settings
 from app.db import get_db
-from app.models import DecisionRecord, Device, Telemetry, User
+from app.models import Alert, Batch, Command, DecisionRecord, Device, Telemetry, User
 from app.schemas import DeviceClaimIn
 
 router = APIRouter(prefix="/api/v1/devices", tags=["devices"])
@@ -102,3 +102,18 @@ def get_latest(device_id: str, user: User = Depends(get_current_user), db: Sessi
         if dec
         else None,
     }
+
+
+@router.delete("/{device_id}")
+def delete_device(device_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    dev = db.get(Device, device_id)
+    if not dev:
+        raise HTTPException(status_code=404, detail="Device not found")
+    db.query(Telemetry).filter(Telemetry.device_id == device_id).delete(synchronize_session=False)
+    db.query(DecisionRecord).filter(DecisionRecord.device_id == device_id).delete(synchronize_session=False)
+    db.query(Alert).filter(Alert.device_id == device_id).delete(synchronize_session=False)
+    db.query(Command).filter(Command.device_id == device_id).delete(synchronize_session=False)
+    db.query(Batch).filter(Batch.device_id == device_id).delete(synchronize_session=False)
+    db.delete(dev)
+    db.commit()
+    return {"ok": True, "deleted": device_id}
