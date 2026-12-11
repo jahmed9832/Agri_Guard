@@ -162,6 +162,7 @@ export default function HomeScreen() {
   const pLvl = ((pDec?.level ?? pTel?.alert?.level ?? 0) as 0 | 1 | 2);
   const pLastMs = primary ? lastSeenByDevice[primary.id] : undefined;
   const pSecAgo = pLastMs ? Math.max(0, Math.round((Date.now() - pLastMs) / 1000)) : null;
+  const hwOnline = Boolean(primary?.online || (pSecAgo !== null && pSecAgo < 20));
 
   const quickCmd = async (cmd: string, payload: Record<string, any> = {}, label?: string) => {
     if (!primary) return;
@@ -205,8 +206,8 @@ export default function HomeScreen() {
             </Text>
             <View style={styles.connRow}>
               {wsConnected ? <Wifi size={12} color={Brand.fresh} /> : <WifiOff size={12} color={Brand.watch} />}
-              <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 11, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">
-                {localMode ? t('status.local_mode') : wsConnected ? t('status.online') : t('status.offline')} • {nowStr}
+              <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 10, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">
+                {localMode ? t('status.local_mode') : wsConnected ? `Cloud: ${t('status.online')}` : `Cloud: ${t('status.offline')}`} • ESP32: {hwOnline ? t('status.online') : t('status.offline')}
               </Text>
             </View>
           </View>
@@ -371,7 +372,23 @@ export default function HomeScreen() {
                   <Activity size={16} color="#FFFFFF" />
                   <Text style={styles.actionTxtWhite} numberOfLines={2}>{t('home.full_monitor')}</Text>
                 </Pressable>
-                <Pressable style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]} onPress={() => quickCmd('calibrate', {}, t('home.calibrate_room'))}>
+                <Pressable
+                  style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]}
+                  onPress={() => {
+                    if (pTel?.monitoring?.state === 'warmup') {
+                      Alert.alert(
+                        'MQ135 Warming Up',
+                        `Sensor still warming (${pTel.monitoring.gas_warmup_left_s ?? 0}s left). Wait for auto-calibration or calibrate now?`,
+                        [
+                          { text: 'Wait (Auto)', onPress: () => quickCmd('calibrate', {}, t('home.calibrate_room')) },
+                          { text: 'Calibrate Now', onPress: () => quickCmd('calibrate', { force: true }, t('home.calibrate_room')) },
+                        ]
+                      );
+                    } else {
+                      quickCmd('calibrate', {}, t('home.calibrate_room'));
+                    }
+                  }}
+                >
                   <Sliders size={16} color={theme.text} />
                   <Text style={[styles.actionTxt, { color: theme.text }]} numberOfLines={2}>{t('home.calibrate_room')}</Text>
                 </Pressable>

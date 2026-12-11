@@ -1,6 +1,6 @@
 /*
   ======================================================================
-   AGRIGUARD COLD-CHAIN & SPOILAGE DETECTOR  -  Firmware v4.0.0
+   AGRIGUARD COLD-CHAIN & SPOILAGE DETECTOR  -  Firmware v4.3.2
    ESP32 + MQ135 + DHT11 + 128x64 OLED (SH1106) + 3 buttons + LED + buzzer
   ======================================================================
    Libraries (Arduino Library Manager):
@@ -19,7 +19,7 @@
                           directly to GPIO 34!)
      - DHT11 Data       : GPIO 4
      - OLED I2C         : SDA = GPIO 21, SCL = GPIO 22
-     - BTN1 (GPIO 25)   : Short = Page / Dismiss Alert | Long = Select Next Crop
+     - BTN1 (GPIO 25)   : Short = Page / Dismiss Alert | Long = Open Crop Menu
      - BTN2 (GPIO 26)   : Short = Mute / Unmute Buzzer | Long = Calibrate (Temp + Gas)
      - BTN3 (GPIO 27)   : Short = Display ON / OFF     | Long = Reset Peaks
      - LEDs (optional)  : RED = GPIO 18, YELLOW = GPIO 17, GREEN = GPIO 19
@@ -28,8 +28,8 @@
    CONTROL MODEL:
      Buttons, Local REST/WS, Cloud WebSocket, HTTP Fallback, and USB-Serial
      all go through execCommand() / control helpers. Last command wins.
-     Cloud decisions can raise alert level and supply msg/msg2, but can
-     never silence a local CRITICAL condition.
+     Alerts are decided ONLY by local calibrated sensors. Cloud decisions
+     just supply msg/msg2 text while a local alert is active.
   ======================================================================
 */
 
@@ -52,7 +52,7 @@
 #include <time.h>
 #include <math.h>
 
-#define FW_VERSION "4.3.0"
+#define FW_VERSION "4.3.2"
 
 // ======================================================================
 //  USER CONFIG
@@ -99,6 +99,7 @@ constexpr float    TEMP_DELTA_WARN    = 5.0f;   // +/- 5C from calibrated normal
 constexpr float    TEMP_DELTA_CRIT    = 10.0f;  // +/- 10C from calibrated normal -> CRIT
 constexpr float    HUM_DELTA_WARN     = 15.0f;  // +15% from calibrated normal -> WARN
 constexpr float    HUM_DELTA_CRIT     = 30.0f;  // +30% from calibrated normal -> CRIT
+constexpr float    CAL_MAX_BASE_KOHM  = 350.0f; // above this MQ135 heater is not working (needs 5V) -> calibration refused
 constexpr bool     REQUIRE_CAL_EVERY_BOOT = true;
 constexpr uint8_t  ESCALATE_S         = 8;      // 4.0s (8 ticks @ 2Hz) sustain before alert
 constexpr uint8_t  CLEAR_S            = 6;      // 3.0s (6 ticks @ 2Hz) clear hysteresis
@@ -233,6 +234,7 @@ float    humBase           = NAN;     // calibrated normal humidity
 float    tempBandC         = 5.0f;    // allowed +/- deg C around tempBase when calibrated
 bool     storageModeActive = false;
 bool     sessionCalibrated = false;
+bool     gasCalibrated     = false;   // true only after a real clean-air calibration this session
 uint16_t targetStorageDays = 0;
 uint8_t  currentProfileIdx = 0;
 float    consumedFrac      = 0.0f;
@@ -241,7 +243,7 @@ uint32_t lastBatchEpoch    = 0;
 uint32_t sessionId         = 0;
 uint32_t sessionStartTs    = 0;
 float    estGoodH          = 48.0f;
-bool     offlineElapsedApplied = false;
+bool     offlineElapsedApplied = true;   // every boot = new session; never replay the power-off gap
 uint32_t cfgVersion        = 1;
 
 // live metrics
@@ -320,6 +322,11 @@ SemaphoreHandle_t jsonMutex;
 SemaphoreHandle_t fsMutex;
 volatile bool pushNow = false;
 volatile bool reconnectCloudWs = false;
+volatile bool appOnlineBackend = false;
+String httpAckCmdId = "";
+bool httpAckOk = true;
+String httpAckErr = "";
+volatile bool httpAckPending = false;
 volatile uint8_t backendState = 0;   // 0=off, 1=ok, 2=error
 volatile int lastHttpCode = 0;
 volatile bool wsCloudConnected = false;
@@ -484,7 +491,8 @@ void loadAll() {
   tempBandC         = prefs.getFloat("tBand", 5.0f);
   storageModeActive = prefs.getBool("stMode", false);
   sessionCalibrated = REQUIRE_CAL_EVERY_BOOT ? false : prefs.getBool("sesCal", !isnan(tempBase));
-  if (REQUIRE_CAL_EVERY_BOOT) { tempBase = NAN; humBase = NAN; }
+  gasCalibrated = sessionCalibrated;
+  if (REQUIRE_CAL_EVERY_BOOT) { tempBase = NAN; humBase = NAN; gasCalibrated = false; tempBandC = TEMP_DELTA_WARN; }
   targetStorageDays = prefs.getUShort("stDays", 0);
   cfgVersion        = prefs.getUInt("cfgVer", 1);
   currentProfileIdx = prefs.getUChar("profile", 0);
@@ -638,7 +646,7 @@ float ratioNorm(float r) {
 }
 
 void trackBaselineDrift() {
-  if (!cfg.driftTrackEn || isStabilizing() || calActive || currentAlert != ALERT_NONE) {
+  if (!cfg.driftTrackEn || !sessionCalibrated || isStabilizing() || calActive || currentAlert != ALERT_NONE) {
     driftStableStartMs = 0;
     return;
   }
@@ -665,7 +673,7 @@ void trackBaselineDrift() {
 //  SHELF-LIFE MODEL (Q10 + Humidity + Chill + Gas)
 // ======================================================================
 float gasSpoilFrac() {
-  if (isProvisional()) return 0.0f;
+  if (isProvisional() || !gasCalibrated) return 0.0f;
   const Profile& p = profiles[currentProfileIdx];
   float x = (p.ratioWarn - lastRatio) / (p.ratioWarn - p.ratioCrit);
   return constrain(x, 0.0f, 1.0f);
@@ -697,10 +705,10 @@ void shelfTick(float dtS) {
 //  ALERT ENGINE + CLOUD DECISION MERGE
 // ======================================================================
 float effTempMax(const Profile& p) {
-  return !isnan(tempBase) ? (tempBase + TEMP_DELTA_WARN) : p.tempMax;
+  return !isnan(tempBase) ? (tempBase + tempBandC) : p.tempMax;
 }
 float effTempMin(const Profile& p) {
-  float m = !isnan(tempBase) ? (tempBase - TEMP_DELTA_WARN) : p.tempMin;
+  float m = !isnan(tempBase) ? (tempBase - tempBandC) : p.tempMin;
   return fminf(m, effTempMax(p) - 0.5f);
 }
 
@@ -732,7 +740,7 @@ uint16_t computeReasons() {
 
   // Gas alerts & gas fault only after 180s MQ135 heater warm-up
   static unsigned long gasBadSinceMs = 0;
-  if (gasWarmedUp()) {
+  if (gasWarmedUp() && gasCalibrated) {
     if (!validGas()) {
       if (gasBadSinceMs == 0) gasBadSinceMs = millis();
       if ((millis() - gasBadSinceMs) >= 10000UL) r |= R_SENSOR;
@@ -760,7 +768,7 @@ AlertLevel levelFromReasons(uint16_t r) {
   bool gasAny  = r & (R_GAS_WARN | R_GAS_CRIT);
   bool climate = r & (R_TEMP_HI | R_HUM_HI);
   if (r & (R_GAS_CRIT | R_SHELF_CRIT)) return ALERT_CRIT;
-  if (!isnan(tempBase) && validDht() && fabsf(lastTemp - tempBase) >= TEMP_DELTA_CRIT) return ALERT_CRIT;
+  if (!isnan(tempBase) && validDht() && fabsf(lastTemp - tempBase) >= (tempBandC * 2.0f)) return ALERT_CRIT;
   if (!isnan(humBase) && validDht() && (lastHum - humBase) >= HUM_DELTA_CRIT) return ALERT_CRIT;
   if (gasAny && climate) return ALERT_CRIT;
   if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE | R_SENSOR)) return ALERT_WARN;
@@ -789,6 +797,7 @@ void syncEffectiveAlert(AlertLevel newLocal) {
     alertStartedMs = millis();
     if (currentAlert == ALERT_CRIT) alarmMuted = false;
     if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
+    if (bootStage == STAGE_CROP_MENU) bootStage = STAGE_RUNNING;   // new alert closes the crop menu
     eventTag = "alert_escalate";
     pushNow = true;
   } else if (currentAlert < oldEffective) {
@@ -841,7 +850,7 @@ void updateAlertState() {
 uint8_t computeLocalRiskPct() {
   if (!sessionCalibrated) return 0;
   if (!validDht() && !validGas()) return 0;
-  if (hasFreshCloudDecision()) {
+  if (currentAlert != ALERT_NONE && hasFreshCloudDecision()) {
     xSemaphoreTake(jsonMutex, portMAX_DELAY);
     uint8_t cp = cloudDec.riskPct;
     xSemaphoreGive(jsonMutex);
@@ -854,7 +863,8 @@ uint8_t computeLocalRiskPct() {
     float effMin = effTempMin(p);
     if (lastTemp > effMax) r += fminf(45.0f, (lastTemp - effMax) * 10.0f);
     if (lastTemp < effMin) r += fminf(40.0f, (effMin - lastTemp) * 10.0f);
-    if (lastHum >= p.humMax) r += 20.0f;
+    float humLimR = !isnan(humBase) ? (humBase + HUM_DELTA_WARN) : p.humMax;
+    if (lastHum >= humLimR) r += 20.0f;
   }
   if (currentAlert == ALERT_CRIT && r < 75.0f) r = 80.0f;
   if (currentAlert == ALERT_WARN && r < 35.0f) r = 45.0f;
@@ -882,7 +892,7 @@ void getLocalMessages(char* msg, size_t n1, char* msg2, size_t n2) {
 }
 
 void getActiveMessages(char* msg, size_t n1, char* msg2, size_t n2) {
-  if (hasFreshCloudDecision() && cloudDec.msg[0]) {
+  if (currentAlert != ALERT_NONE && hasFreshCloudDecision() && cloudDec.msg[0]) {
     strlcpy(msg, cloudDec.msg, n1);
     strlcpy(msg2, cloudDec.msg2[0] ? cloudDec.msg2 : "Check AgriGuard", n2);
     return;
@@ -981,14 +991,26 @@ void drawHeader() {
   u8g2.setDrawColor(0);
   u8g2.setFont(u8g2_font_6x10_tf);
   u8g2.drawStr(2, 9, hdr);
-  drawWifiIcon(60);
-  if (wsCloudConnected || backendState == 1) u8g2.drawDisc(77, 5, 2);
-  else u8g2.drawCircle(77, 5, 2);
-  if (alarmMuted && currentAlert != ALERT_NONE) {
-    u8g2.setFont(u8g2_font_5x7_tf);
-    u8g2.drawStr(84, 8, "M");
-  }
+  drawWifiIcon(52);
   u8g2.setFont(u8g2_font_5x7_tf);
+  // Cloud 'C' indicator (solid box = Render connected)
+  if (wsCloudConnected || backendState == 1) {
+    u8g2.setDrawColor(0); u8g2.drawBox(66, 1, 7, 9);
+    u8g2.setDrawColor(1); u8g2.drawStr(67, 8, "C");
+  } else {
+    u8g2.setDrawColor(0); u8g2.drawStr(67, 8, "C");
+  }
+  // App 'A' indicator (solid box = Mobile App connected)
+  if (wsServer.connectedClients() > 0 || appOnlineBackend) {
+    u8g2.setDrawColor(0); u8g2.drawBox(75, 1, 7, 9);
+    u8g2.setDrawColor(1); u8g2.drawStr(76, 8, "A");
+  } else {
+    u8g2.setDrawColor(0); u8g2.drawStr(76, 8, "A");
+  }
+  u8g2.setDrawColor(0);
+  if (alarmMuted && currentAlert != ALERT_NONE) {
+    u8g2.drawStr(85, 8, "M");
+  }
   int tw = u8g2.getStrWidth(timeStr);
   u8g2.drawStr(126 - tw, 8, timeStr);
   u8g2.setDrawColor(1);
@@ -1027,7 +1049,8 @@ void drawPageHome() {
 
   // Remaining time (7x13B fits cleanly without overlapping stateBuf)
   char dur[14];
-  fmtDuration(remainingH, dur, sizeof(dur));
+  if (sessionCalibrated) fmtDuration(remainingH, dur, sizeof(dur));
+  else strlcpy(dur, "--", sizeof(dur));
   u8g2.setFont(u8g2_font_7x13B_tf);
   int w = u8g2.getStrWidth(dur);
   u8g2.drawStr(126 - w, 23, dur);
@@ -1039,7 +1062,7 @@ void drawPageHome() {
   bool tBad = sessionCalibrated && ok && (lastTemp > effMax || lastTemp < effMin);
   float humLim = !isnan(humBase) ? (humBase + HUM_DELTA_WARN) : p.humMax;
   bool hBad = sessionCalibrated && ok && (lastHum >= humLim);
-  bool gBad = sessionCalibrated && gasWarmedUp() && (lastRatio < p.ratioWarn);
+  bool gBad = gasCalibrated && gasWarmedUp() && (lastRatio < p.ratioWarn);
 
   u8g2.setFont(u8g2_font_5x7_tf);
   if (ok) snprintf(buf, sizeof(buf), "T %.1fC", lastTemp); else strlcpy(buf, "T --.-", sizeof(buf));
@@ -1052,7 +1075,7 @@ void drawPageHome() {
   u8g2.drawStr(46, 38, buf);
   u8g2.setDrawColor(1);
 
-  const char* gTxt = !sessionCalibrated ? "GAS OFF" : (gBad ? "GAS !" : (gasConfidence < 0.80f ? "GAS ~" : "GAS OK"));
+  const char* gTxt = !gasCalibrated ? "GAS OFF" : (gBad ? "GAS !" : (gasConfidence < 0.80f ? "GAS ~" : "GAS OK"));
   if (gBad) { u8g2.drawBox(82, 29, 45, 11); u8g2.setDrawColor(0); }
   u8g2.drawStr(84, 38, gTxt);
   u8g2.setDrawColor(1);
@@ -1101,15 +1124,21 @@ void drawPageDetail() {
   u8g2.drawStr(2, 20, buf);
 
   snprintf(buf, sizeof(buf), "R:%.2f NH3:%.0f Used:%u%%", lastRatio, lastNh3, (unsigned)(consumedFrac * 100.0f + 0.5f));
-  u8g2.drawStr(2, 30, buf);
+  u8g2.drawStr(2, 29, buf);
+
+  bool wOk = (WiFi.status() == WL_CONNECTED);
+  bool cOk = (wsCloudConnected || backendState == 1);
+  bool aOk = (wsServer.connectedClients() > 0 || appOnlineBackend);
+  snprintf(buf, sizeof(buf), "W:%s C:%s A:%s", wOk ? "OK" : "AP", cOk ? "OK" : "NO", aOk ? "ON" : "--");
+  u8g2.drawStr(2, 38, buf);
 
   // Tiny ratio sparkline
-  u8g2.drawFrame(2, 34, 124, 28);
+  u8g2.drawFrame(2, 41, 124, 21);
   int x0 = 124 - (trendCount * 2);
   if (x0 < 4) x0 = 4;
   for (int i = 1; i < trendCount; i++) {
-    int ya = 60 - (trend[i - 1] * 24) / 100;
-    int yb = 60 - (trend[i] * 24) / 100;
+    int ya = 60 - (trend[i - 1] * 17) / 100;
+    int yb = 60 - (trend[i] * 17) / 100;
     u8g2.drawLine(x0 + (i - 1) * 2, ya, x0 + i * 2, yb);
   }
 }
@@ -1242,9 +1271,6 @@ void showLogoSplash(unsigned long ms) {
 void renderUI() {
   if (screenSleep) return;
   if (toastActive && deadlineReached(toastUntil)) toastActive = false;
-  if (bootStage == STAGE_CROP_MENU && currentAlert != ALERT_NONE) {
-    bootStage = STAGE_RUNNING;
-  }
   if (bootStage != STAGE_RUNNING && logoSplashUntil == 0 && (millis() - bootStageMs) > 25000UL) {
     bootStage = STAGE_RUNNING;
   }
@@ -1296,7 +1322,10 @@ void setProfile(uint8_t idx, CmdSrc src) {
   currentProfileIdx = idx;
   cfgVersion++;
   sessionCalibrated = false;
+  gasCalibrated = false;
   tempBase = NAN;
+  humBase = NAN;
+  tempBandC = TEMP_DELTA_WARN;
   resetBatch();
   currentAlert = ALERT_NONE; localAlert = ALERT_NONE; escCnt = clearCnt = 0;
   alertStartedMs = 0; alarmMuted = false; alertDismissed = false;
@@ -1310,13 +1339,14 @@ void setProfile(uint8_t idx, CmdSrc src) {
   pushNow = true;
 }
 
-void startCalibration(CmdSrc src) {
+void startCalibration(CmdSrc src, bool force = false) {
   if (calActive) return;
   if (!validDht()) {
+    calWaitWarmup = false;   // stop the auto-retry loop
     showToast("CALIB FAILED", "Check DHT11 wiring");
     return;
   }
-  if (!gasWarmedUp()) {
+  if (!force && !gasWarmedUp()) {
     calWaitWarmup = true;
     calWaitSrc = src;
     bootStage = STAGE_RUNNING;
@@ -1346,7 +1376,11 @@ void calibrationTick() {
 
   calActive = false;
   float base = calSum / (float)CAL_STEPS;
-  if (base < 5.0f || base > 3000.0f) {
+  if (base > CAL_MAX_BASE_KOHM) {
+    showToast("MQ135 TOO WEAK", "Power MQ135 from 5V");
+    return;
+  }
+  if (base < 5.0f) {
     showToast("CALIBRATION FAILED", "Check MQ135 wiring");
     return;
   }
@@ -1365,7 +1399,9 @@ void calibrationTick() {
   lastRatio = 1.0f;
   tempBase = lastTemp;
   humBase = lastHum;
+  tempBandC = TEMP_DELTA_WARN;
   sessionCalibrated = true;
+  gasCalibrated = true;
   bufferFilled = false; bufferIndex = 0;
   rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
   localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
@@ -1434,11 +1470,11 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     bool v = o["value"] | true;
     alarmMuted = v;
     if (v) { muteSinceMs = millis(); autoMuteDone = true; alertDismissed = true; }
-    else   { autoMuteDone = false; alertStartedMs = millis(); }
+    else   { autoMuteDone = true; }   // stay unmuted; don't auto-mute again after 5s
     showToast(v ? "ALARM MUTED" : "ALARM UNMUTED", "From app");
     return true;
   }
-  if (!strcmp(cmd, "calibrate"))   { startCalibration(src); return true; }
+  if (!strcmp(cmd, "calibrate"))   { startCalibration(src, o["force"] | false); return true; }
   if (!strcmp(cmd, "new_batch"))   { resetBatch(); showToast("NEW SESSION", "Shelf-life reset"); eventTag = "new_batch"; return true; }
   if (!strcmp(cmd, "reset_peaks")) { resetSessionPeaks(); showToast("SESSION RESET", "Peaks & Mute Cleared"); return true; }
   if (!strcmp(cmd, "lock"))        { cfg.lockManual = o["value"] | true; cfgVersion++; saveSettings(); showToast(cfg.lockManual ? "BUTTONS LOCKED" : "BUTTONS UNLOCKED", "Set from app"); return true; }
@@ -1461,15 +1497,19 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     storageModeActive = (targetStorageDays > 0);
     bool reqCalib = o["require_calibration"] | true;
     if (reqCalib) {
-      tempBase = NAN;
-      sessionCalibrated = false;
+      tempBase = NAN; humBase = NAN;
+      sessionCalibrated = false; gasCalibrated = false;
+      tempBandC = TEMP_DELTA_WARN;
     } else if (!o["target_temp"].isNull()) {
       tempBase = o["target_temp"].as<float>();
-      tempBandC = o["band_c"] | 2.5f;
-      sessionCalibrated = true;
+      float bc = o["band_c"] | 2.5f;
+      tempBandC = constrain(bc, 1.0f, 15.0f);
+      humBase = validDht() ? lastHum : NAN;
+      sessionCalibrated = true;   // gas stays OFF until a real calibration
     }
     cfgVersion++;
     resetBatch();
+    if (sessionCalibrated) { shelfTick(0.0f); estGoodH = remainingH; }
     localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
     cloudDec.valid = false;
     saveSettings();
@@ -1486,20 +1526,25 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     targetStorageDays = o["target_days"] | 0;
     if (en && !o["target_temp"].isNull()) {
       tempBase = o["target_temp"].as<float>();
-      tempBandC = o["band_c"] | 2.0f;
-      sessionCalibrated = true;
+      float bc = o["band_c"] | 2.0f;
+      tempBandC = constrain(bc, 1.0f, 15.0f);
+      humBase = validDht() ? lastHum : NAN;
+      sessionCalibrated = true;   // gas stays OFF until a real calibration
       if (!o["hum_max"].isNull()) profiles[currentProfileIdx].humMax = o["hum_max"].as<float>();
       if (!o["ratio_warn"].isNull()) profiles[currentProfileIdx].ratioWarn = o["ratio_warn"].as<float>();
       if (!o["ratio_crit"].isNull()) profiles[currentProfileIdx].ratioCrit = o["ratio_crit"].as<float>();
       saveProfiles();
     } else if (!en) {
-      tempBase = NAN;
-      sessionCalibrated = false;
+      tempBase = NAN; humBase = NAN;
+      sessionCalibrated = false; gasCalibrated = false;
+      tempBandC = TEMP_DELTA_WARN;
+      localAlert = ALERT_NONE; currentAlert = ALERT_NONE; currentReasons = 0; escCnt = clearCnt = 0;
       profiles[currentProfileIdx] = DEFAULT_PROFILES[currentProfileIdx];
       saveProfiles();
     }
     cfgVersion++;
     saveSettings();
+    if (en && !isnan(tempBase) && sessionCalibrated) { resetBatch(); shelfTick(0.0f); estGoodH = remainingH; }
     char sub[24];
     if (en && !isnan(tempBase)) snprintf(sub, sizeof(sub), "%ud @ %.1fC", (unsigned)targetStorageDays, tempBase);
     else strlcpy(sub, "Normal crop limits", sizeof(sub));
@@ -1508,12 +1553,16 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     return true;
   }
   if (!strcmp(cmd, "clear_temp_base")) {
-    tempBase = NAN;
+    tempBase = NAN; humBase = NAN;
+    sessionCalibrated = false;   // no baseline = no alerts until recalibrated
+    gasCalibrated = false;
+    tempBandC = TEMP_DELTA_WARN;
+    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; currentReasons = 0; escCnt = clearCnt = 0;
     storageModeActive = false;
     targetStorageDays = 0;
     cfgVersion++;
     saveSettings();
-    showToast("TEMP BASE CLEARED", "Using crop limits");
+    showToast("BASE CLEARED", "Calibrate again");
     return true;
   }
   if (!strcmp(cmd, "test_alarm")) { testActive = true; testUntil = millis() + 3000; return true; }
@@ -1585,7 +1634,16 @@ void queueCloudSend(const String& msg) {
 }
 
 void sendCloudAck(const char* cmdId, bool ok, const char* errStr) {
-  if (!cmdId || !cmdId[0] || !wsCloudConnected) return;
+  if (!cmdId || !cmdId[0]) return;
+  if (!wsCloudConnected) {
+    xSemaphoreTake(jsonMutex, portMAX_DELAY);
+    httpAckCmdId = cmdId;
+    httpAckOk = ok;
+    httpAckErr = (errStr && errStr[0]) ? errStr : "";
+    httpAckPending = true;
+    xSemaphoreGive(jsonMutex);
+    return;
+  }
   JsonDocument d;
   d["type"] = "ack";
   d["cmd_id"] = cmdId;
@@ -1697,10 +1755,10 @@ void refreshStatusJson() {
   else s["temp_base"] = rnd(tempBase, 1);
   if (isnan(humBase)) s["hum_base"] = nullptr;
   else s["hum_base"] = rnd(humBase, 1);
-  s["temp_band"] = rnd(TEMP_DELTA_WARN, 1);
+  s["temp_band"] = rnd(tempBandC, 1);
   s["storage_mode"] = storageModeActive;
   s["target_days"] = targetStorageDays;
-  s["gas_monitoring"] = sessionCalibrated;
+  s["gas_monitoring"] = gasCalibrated;
   s["vout"] = rnd(lastVout, 3);
   s["rs_kohm"] = rnd(lastRs, 2);
   s["rs_base"] = rnd(rsCleanAir, 2);
@@ -1719,17 +1777,29 @@ void refreshStatusJson() {
   }
 
   JsonObject sh = d["shelf"].to<JsonObject>();
-  sh["consumed_pct"] = rnd(consumedFrac * 100.0f, 1);
-  sh["remaining_h"] = rnd(remainingH, 2);
-  sh["remaining_txt"] = dur;
-  sh["speed_x"] = rnd(lastRatePerH * p.shelfRefH, 2);
-  sh["batch_s"] = (uint32_t)batchSec;
+  if (sessionCalibrated) {
+    sh["consumed_pct"] = rnd(consumedFrac * 100.0f, 1);
+    sh["remaining_h"] = rnd(remainingH, 2);
+    sh["remaining_txt"] = dur;
+    sh["speed_x"] = rnd(lastRatePerH * p.shelfRefH, 2);
+  } else {            // not calibrated: no stale numbers (null)
+    sh["consumed_pct"] = nullptr;
+    sh["remaining_h"] = nullptr;
+    sh["remaining_txt"] = "--";
+    sh["speed_x"] = nullptr;
+  }
+  sh["batch_s"] = sessionCalibrated ? (uint32_t)batchSec : 0;
   sh["session_id"] = sessionId;
   sh["session_start_ts"] = sessionStartTs;
   char egDur[14];
   fmtDuration(estGoodH, egDur, sizeof(egDur));
-  sh["est_good_h"] = rnd(estGoodH, 2);
-  sh["est_good_txt"] = egDur;
+  if (sessionCalibrated) {
+    sh["est_good_h"] = rnd(estGoodH, 2);
+    sh["est_good_txt"] = egDur;
+  } else {
+    sh["est_good_h"] = nullptr;
+    sh["est_good_txt"] = nullptr;
+  }
 
   JsonObject mon = d["monitoring"].to<JsonObject>();
   const char* monState = calActive ? "calibrating"
@@ -2026,14 +2096,41 @@ void netTask(void*) {
       backendState = 1;
       String resp = http.getString();
       resp.trim();
+      appOnlineBackend = (resp.indexOf("\"app_online\":true") >= 0);
       if (resp.length() > 1 && resp.indexOf("\"cmd\"") >= 0 && (resp[0] == '{' || resp[0] == '[')) {
         queuePendingCmd(resp);
       }
     } else {
       backendState = 2;
+      appOnlineBackend = false;
       bufferOfflineSample(body);
     }
     http.end();
+
+    if (httpAckPending) {
+      String cid, cerr;
+      bool cok;
+      xSemaphoreTake(jsonMutex, portMAX_DELAY);
+      cid = httpAckCmdId; cok = httpAckOk; cerr = httpAckErr;
+      httpAckPending = false;
+      xSemaphoreGive(jsonMutex);
+      if (cid.length() > 0) {
+        String ackUrl(url);
+        if (ackUrl.endsWith("/")) ackUrl.remove(ackUrl.length() - 1);
+        ackUrl += "/api/v1/devices/" + String(deviceId) + "/commands/" + cid + "/ack";
+        HTTPClient httpAck;
+        bool b2 = ackUrl.startsWith("https") ? httpAck.begin(secure, ackUrl) : httpAck.begin(plain, ackUrl);
+        if (b2) {
+          httpAck.setConnectTimeout(3000);
+          httpAck.setTimeout(3000);
+          httpAck.addHeader("Content-Type", "application/json");
+          httpAck.addHeader("X-Device-Key", key);
+          String ab = String("{\"ok\":") + (cok ? "true" : "false") + (cerr.length() ? (",\"error\":\"" + cerr + "\"}") : "}");
+          httpAck.POST(ab);
+          httpAck.end();
+        }
+      }
+    }
   }
 }
 
@@ -2148,6 +2245,7 @@ void onNavLong() {
     return;
   }
   if (cfg.lockManual) { showToast("LOCKED BY APP", "Change crop in app"); renderUI(); return; }
+  if (calActive) return;
   menuSel = currentProfileIdx;
   bootStage = STAGE_CROP_MENU;
   bootStageMs = millis();
@@ -2371,7 +2469,6 @@ void loop() {
     if (dtS > 5.0f) dtS = 5.0f;
     lastTickMs = now;
     halfSecCounter++;
-    uint32_t secCounter = halfSecCounter / 2;
 
     updateGasConfidence();
     lastVout  = readAdcVolts() * ADC_DIVIDER_RATIO;

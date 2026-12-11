@@ -128,6 +128,12 @@ async def ingest_telemetry(
             throttle_1hz=True,
         )
         await ws_hub.broadcast_app(device.id, decision.model_dump())
+        for c in cmd_dicts:
+            if c.get("cmd_id"):
+                await ws_hub.broadcast_app(
+                    device.id,
+                    {"type": "command_update", "device_id": device.id, "cmd_id": c["cmd_id"], "state": "sent"},
+                )
         if alert_evt:
             await ws_hub.broadcast_app(device.id, alert_evt)
 

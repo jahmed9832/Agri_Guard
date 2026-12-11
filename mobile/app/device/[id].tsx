@@ -418,7 +418,23 @@ export default function DeviceDetailScreen() {
                 <Switch value={Boolean(tel?.control?.buzzer_en ?? true)} onValueChange={(v) => sendCmd('set_settings', { buzzer: v })} />
               </View>
               <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-                <Pressable style={[styles.btn, { flex: 1 }]} onPress={() => sendCmd('calibrate')}>
+                <Pressable
+                  style={[styles.btn, { flex: 1 }]}
+                  onPress={() => {
+                    if (tel?.monitoring?.state === 'warmup') {
+                      Alert.alert(
+                        'MQ135 Warming Up',
+                        `Sensor still warming (${tel.monitoring.gas_warmup_left_s ?? 0}s left). Wait for auto-calibration or calibrate now?`,
+                        [
+                          { text: 'Wait (Auto)', onPress: () => sendCmd('calibrate') },
+                          { text: 'Calibrate Now', onPress: () => sendCmd('calibrate', { force: true }) },
+                        ]
+                      );
+                    } else {
+                      sendCmd('calibrate');
+                    }
+                  }}
+                >
                   <Text style={styles.btnTxt}>{t('control.calibrate_now')}</Text>
                 </Pressable>
                 <Pressable style={[styles.btnOutline, { borderColor: Brand.watch, flex: 1 }]} onPress={() => sendCmd('test_alarm')}>

@@ -1,4 +1,5 @@
 import secrets
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -14,19 +15,25 @@ router = APIRouter(prefix="/api/v1/devices", tags=["devices"])
 
 @router.get("")
 def list_devices(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=20)
     devices = db.query(Device).filter((Device.owner_id == user.id) | (Device.owner_id.is_(None))).all()
-    return [
-        {
-            "id": d.id,
-            "name": d.name,
-            "fw": d.fw,
-            "online": d.online,
-            "last_seen": d.last_seen,
-            "cfg_version": d.cfg_version,
-            "active_profile_idx": d.active_profile_idx,
-        }
-        for d in devices
-    ]
+    res = []
+    for d in devices:
+        ls = d.last_seen.replace(tzinfo=timezone.utc) if d.last_seen and d.last_seen.tzinfo is None else d.last_seen
+        is_live = bool(d.online and ls and ls >= cutoff)
+        res.append(
+            {
+                "id": d.id,
+                "name": d.name,
+                "fw": d.fw,
+                "online": is_live,
+                "last_seen": d.last_seen,
+                "cfg_version": d.cfg_version,
+                "active_profile_idx": d.active_profile_idx,
+            }
+        )
+    return res
 
 
 @router.post("/claim")

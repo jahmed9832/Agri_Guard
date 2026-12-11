@@ -9,6 +9,7 @@ from app.db import get_db
 from app.ingest import ingest_telemetry
 from app.models import Telemetry, User
 from app.schemas import TelemetryIn
+from app.ws_hub import ws_hub
 
 router = APIRouter(tags=["telemetry"])
 
@@ -21,7 +22,12 @@ async def http_ingest(
 ):
     device = authenticate_device(db, body.id, x_device_key)
     decision, commands = await ingest_telemetry(db, device, body)
-    return {"ok": True, "decision": decision.model_dump(), "commands": commands}
+    return {
+        "ok": True,
+        "app_online": len(ws_hub.app_sockets) > 0,
+        "decision": decision.model_dump(),
+        "commands": commands,
+    }
 
 
 @router.get("/api/v1/devices/{device_id}/telemetry")

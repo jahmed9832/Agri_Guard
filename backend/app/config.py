@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     expo_push_enabled: bool = False
     ml_active_model: str = ""
     rate_limit_per_min: int = 120
-    command_ttl_s: int = 60
+    command_ttl_s: int = 180
     alert_escalate_s: int = 1
     alert_clear_s: int = 2
     alert_cooldown_s: int = 15

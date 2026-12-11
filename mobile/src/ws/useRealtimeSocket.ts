@@ -25,7 +25,7 @@ export function useRealtimeSocket() {
   const setWsConnected = useAppStore((s) => s.setWsConnected);
 
   const retryRef = useRef(1000);
-  const lastNotifyRef = useRef<Record<string, number>>({});
+  const lastAlertRef = useRef<Record<string, { level: number; msg: string }>>({});
 
   useEffect(() => {
     Notifications.requestPermissionsAsync().catch(() => {});
@@ -62,23 +62,28 @@ export function useRealtimeSocket() {
             ingestTelemetry(msg.device_id, msg.data);
           } else if (msg.type === 'decision' && msg.device_id) {
             ingestDecision(msg);
-            const now = Date.now();
-            const lastN = lastNotifyRef.current[msg.device_id] || 0;
-            if (msg.level >= 1 && now - lastN > 15000) {
-              lastNotifyRef.current[msg.device_id] = now;
-              Haptics.notificationAsync(
-                msg.level >= 2 ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Warning
-              ).catch(() => {});
-              const riskPct = Math.round((msg.risk || 0) * 100);
-              const badge = msg.level >= 2 ? '🚨 CRITICAL' : '⚠️ WATCH';
-              Notifications.scheduleNotificationAsync({
-                content: {
-                  title: `AgriGuard ${badge} • ${msg.msg} (${riskPct}%)`,
-                  body: `${msg.advice_bn || msg.advice_en} (Est: ~${Math.round(msg.remaining_h || 0)}h left)`,
-                  color: '#16A34A',
-                },
-                trigger: null,
-              }).catch(() => {});
+            const prev = lastAlertRef.current[msg.device_id] || { level: 0, msg: '' };
+            if (msg.level >= 1) {
+              if (msg.level > prev.level || msg.msg !== prev.msg) {
+                lastAlertRef.current[msg.device_id] = { level: msg.level, msg: msg.msg || '' };
+                Haptics.notificationAsync(
+                  msg.level >= 2 ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Warning
+                ).catch(() => {});
+                const riskPct = Math.round((msg.risk || 0) * 100);
+                const badge = msg.level >= 2 ? '🚨 CRITICAL' : '⚠️ WATCH';
+                const lang = useAppStore.getState().language;
+                const advice = lang === 'bn' ? (msg.advice_bn || msg.advice_en) : (msg.advice_en || msg.advice_bn);
+                Notifications.scheduleNotificationAsync({
+                  content: {
+                    title: `AgriGuard ${badge} • ${msg.msg} (${riskPct}%)`,
+                    body: `${advice} (Est: ~${Math.round(msg.remaining_h || 0)}h left)`,
+                    color: '#16A34A',
+                  },
+                  trigger: null,
+                }).catch(() => {});
+              }
+            } else {
+              lastAlertRef.current[msg.device_id] = { level: 0, msg: '' };
             }
           } else if (msg.type === 'device_online' && msg.device_id) {
             setDeviceOnline(msg.device_id, Boolean(msg.online));

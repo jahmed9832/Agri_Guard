@@ -2,10 +2,10 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_user
+from app.auth import authenticate_device, get_current_user
 from app.config import settings
 from app.db import get_db
 from app.models import Command, Device, User
@@ -79,3 +79,33 @@ def list_commands(
     if changed:
         db.commit()
     return rows
+
+
+@router.post("/{cmd_id}/ack")
+async def ack_command_http(
+    device_id: str,
+    cmd_id: str,
+    body: dict,
+    x_device_key: str | None = Header(default=None, alias="X-Device-Key"),
+    db: Session = Depends(get_db),
+):
+    authenticate_device(db, device_id, x_device_key)
+    cmd = db.get(Command, cmd_id)
+    if not cmd or cmd.device_id != device_id:
+        raise HTTPException(status_code=404, detail="Command not found")
+    ok = bool(body.get("ok", True))
+    cmd.state = "acked" if ok else "failed"
+    cmd.acked_at = datetime.now(timezone.utc)
+    cmd.error = body.get("error")
+    db.commit()
+    await ws_hub.broadcast_app(
+        device_id,
+        {
+            "type": "command_update",
+            "device_id": device_id,
+            "cmd_id": cmd_id,
+            "state": cmd.state,
+            "error": cmd.error,
+        },
+    )
+    return {"ok": True, "state": cmd.state}
