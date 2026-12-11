@@ -104,7 +104,7 @@ constexpr float    CAL_MAX_BASE_KOHM  = 350.0f; // above this MQ135 heater is no
 constexpr bool     REQUIRE_CAL_EVERY_BOOT = true;
 constexpr uint8_t  ESCALATE_S         = 8;      // 4.0s (8 ticks @ 2Hz) sustain before alert
 constexpr uint8_t  CLEAR_S            = 6;      // 3.0s (6 ticks @ 2Hz) clear hysteresis
-constexpr uint8_t  CAL_STEPS          = 20;
+constexpr uint8_t  CAL_STEPS          = 10;
 constexpr uint32_t DHT_STALE_MS       = 30000;
 constexpr uint32_t DECISION_TTL_MS    = 15000;
 constexpr size_t   OFFLINE_MAX_LINES  = 2000;
@@ -308,6 +308,7 @@ uint8_t lastCtrlSrc = SRC_MANUAL;
 bool calActive = false; uint8_t calStep = 0; float calSum = 0; unsigned long calNextMs = 0;
 float calMinRs = 1e9f, calMaxRs = 0.0f;
 bool calWaitWarmup = false;
+bool gasAutoCalOnly = false;
 CmdSrc calWaitSrc = SRC_MANUAL;
 unsigned long bootMs = 0;
 
@@ -340,8 +341,8 @@ unsigned long lastOfflineReplayMs = 0;
 SmartButton btnNav = { BTN_NAV_PIN, HIGH, HIGH, 0, 0, false };
 SmartButton btnAct = { BTN_ACT_PIN, HIGH, HIGH, 0, 0, false };
 SmartButton btnSys = { BTN_SYS_PIN, HIGH, HIGH, 0, 0, false };
-constexpr unsigned long DEBOUNCE_MS   = 25;
-constexpr unsigned long LONG_PRESS_MS = 900;
+constexpr unsigned long DEBOUNCE_MS   = 15;
+constexpr unsigned long LONG_PRESS_MS = 650;
 
 void renderUI();
 void publishNow();
@@ -1106,7 +1107,7 @@ void drawPageHome() {
     u8g2.drawHLine(2, 44, 124);
     getActiveMessages(msg, sizeof(msg), msg2, sizeof(msg2));
     u8g2.setFont(u8g2_font_6x10_tf);
-    if (calWaitWarmup) {
+    if (calWaitWarmup && !sessionCalibrated) {
       char wbuf[24];
       snprintf(wbuf, sizeof(wbuf), "Warmup %lus (1:Exit)", (unsigned long)warmupRemainingS());
       drawCentered(58, wbuf);
@@ -1251,7 +1252,7 @@ void drawBootCalibPrompt() {
   drawCentered(9, profiles[currentProfileIdx].name);
   u8g2.setDrawColor(1);
   drawCentered(27, "CALIBRATE ROOM T&GAS");
-  drawCentered(41, "Hold BTN2 (0.9s)");
+  drawCentered(41, "Press/Hold BTN2");
   u8g2.setFont(u8g2_font_5x7_tf);
   drawCentered(57, "BTN1: Skip to Monitor");
 }
@@ -1350,23 +1351,45 @@ void setProfile(uint8_t idx, CmdSrc src) {
   pushNow = true;
 }
 
-void startCalibration(CmdSrc src, bool force = false) {
+void startCalibration(CmdSrc src, bool force = false, bool gasOnly = false) {
   if (calActive) return;
   if (!validDht()) {
     calWaitWarmup = false;   // stop the auto-retry loop
+    gasAutoCalOnly = false;
     showToast("CALIB FAILED", "Check DHT11 wiring");
     return;
   }
   if (!force && !gasWarmedUp()) {
+    // Calibrate Temp + Hum immediately so BTN2/app starts the session right away,
+    // while queuing MQ135 clean-air baseline capture for after heater warm-up.
     calWaitWarmup = true;
     calWaitSrc = src;
+    gasAutoCalOnly = false;
     bootStage = STAGE_RUNNING;
-    char wmsg[24];
-    snprintf(wmsg, sizeof(wmsg), "Wait %lus (BTN1:Exit)", (unsigned long)warmupRemainingS());
-    showToast("SENSOR WARMING UP", wmsg);
+    lastCtrlSrc = src;
+    tempBase = lastTemp;
+    humBase = lastHum;
+    tempBandC = TEMP_DELTA_WARN;
+    sessionCalibrated = true;
+    gasCalibrated = false;
+    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
+    alarmMuted = false;
+    if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
+    markActivity();
+    resetBatch();
+    shelfTick(0.0f);
+    estGoodH = remainingH;
+    saveSettings();
+    char gdur[12], msg[24];
+    fmtDuration(estGoodH, gdur, sizeof(gdur));
+    snprintf(msg, sizeof(msg), "Normal %.0fC: %s", tempBase, gdur);
+    showToast("NEW SESSION", msg, 3500);
+    eventTag = "calibrated";
+    pushNow = true;
     return;
   }
   calWaitWarmup = false;
+  gasAutoCalOnly = gasOnly;
   bootStage = STAGE_RUNNING;
   lastCtrlSrc = src;
   calActive = true; calStep = 0; calSum = 0; calMinRs = 1e9f; calMaxRs = 0.0f; calNextMs = millis();
@@ -1377,7 +1400,7 @@ void startCalibration(CmdSrc src, bool force = false) {
 
 void calibrationTick() {
   if (!calActive || !deadlineReached(calNextMs)) return;
-  calNextMs = millis() + 200;
+  calNextMs = millis() + 120;
   float r = correctedRs(readAdcVolts() * ADC_DIVIDER_RATIO);
   if (r < calMinRs) calMinRs = r;
   if (r > calMaxRs) calMaxRs = r;
@@ -1386,6 +1409,8 @@ void calibrationTick() {
   if (calStep < CAL_STEPS) return;
 
   calActive = false;
+  bool wasGasOnly = gasAutoCalOnly;
+  gasAutoCalOnly = false;
   float base = calSum / (float)CAL_STEPS;
   if (base > CAL_MAX_BASE_KOHM) {
     showToast("MQ135 TOO WEAK", "Power MQ135 from 5V");
@@ -1408,13 +1433,20 @@ void calibrationTick() {
   emaRs = base;
   lastRs = base;
   lastRatio = 1.0f;
+  gasCalibrated = true;
+  bufferFilled = false; bufferIndex = 0;
+  rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
+  if (wasGasOnly && sessionCalibrated) {
+    saveSettings();
+    showToast("GAS SENSOR READY", "Full monitoring on", 2500);
+    eventTag = "gas_calibrated";
+    pushNow = true;
+    return;
+  }
   tempBase = lastTemp;
   humBase = lastHum;
   tempBandC = TEMP_DELTA_WARN;
   sessionCalibrated = true;
-  gasCalibrated = true;
-  bufferFilled = false; bufferIndex = 0;
-  rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
   localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
   resetBatch();
   shelfTick(0.0f);
@@ -2210,6 +2242,7 @@ void pollSerialCommands() {
 // ======================================================================
 bool wakeConsumed() {
   markActivity();
+  if (logoSplashUntil > 0) { logoSplashUntil = 0; }
   if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); return true; }
   return false;
 }
@@ -2227,7 +2260,7 @@ void confirmCrop() {
 void onNavShort() {
   startBeep(25);
   if (wakeConsumed()) { renderUI(); return; }
-  if (calWaitWarmup) {
+  if (calWaitWarmup && !sessionCalibrated) {
     calWaitWarmup = false;
     showToast("CALIB CANCELLED", "Wait for warm-up");
     renderUI();
@@ -2279,6 +2312,12 @@ void onActShort() {
     renderUI();
     return;
   }
+  if (bootStage == STAGE_CALIB_PROMPT) {
+    if (cfg.lockManual) { showToast("LOCKED BY APP", "Calibrate from app"); renderUI(); return; }
+    startCalibration(SRC_MANUAL);
+    renderUI();
+    return;
+  }
   lastCtrlSrc = SRC_MANUAL;
   if (currentAlert == ALERT_NONE) {
     showToast("NO ACTIVE ALARM", "Nothing to mute");
@@ -2295,6 +2334,7 @@ void onActLong() {
   if (wakeConsumed()) { renderUI(); return; }
   if (cfg.lockManual) { showToast("LOCKED BY APP", "Calibrate from app"); renderUI(); return; }
   startCalibration(SRC_MANUAL);
+  renderUI();
 }
 
 void onSysShort() {
@@ -2476,7 +2516,7 @@ void loop() {
 
   calibrationTick();
   if (calWaitWarmup && gasWarmedUp() && !calActive) {
-    startCalibration(calWaitSrc);
+    startCalibration(calWaitSrc, false, sessionCalibrated);
   }
 
   // ---- 2 Hz (500 ms) fast measurement / model / alert tick ----
