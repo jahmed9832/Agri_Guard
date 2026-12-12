@@ -58,13 +58,33 @@ export function useRealtimeSocket() {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'status' && msg.id) {
             ingestTelemetry(msg.id, msg);
+            if (msg.alert) {
+              ingestDecision({
+                type: 'decision',
+                device_id: msg.id,
+                ts: msg.ts || Math.floor(Date.now() / 1000),
+                seq_ref: msg.seq || 0,
+                level: msg.alert.level ?? 0,
+                risk: msg.alert.level >= 2 ? 0.85 : msg.alert.level === 1 ? 0.45 : 0.05,
+                remaining_h: msg.shelf?.remaining_h ?? 48,
+                confidence: msg.sensors?.gas_confidence ?? 0.9,
+                msg: msg.alert.text || 'ALL GOOD',
+                msg2: msg.alert.sub || '',
+                advice_en: msg.alert.sub || '',
+                advice_bn: msg.alert.sub || '',
+                reasons: [],
+                model: 'edge-local',
+                model_kind: 'edge',
+                synthetic: false,
+              });
+            }
           } else if (msg.type === 'telemetry' && msg.device_id) {
             ingestTelemetry(msg.device_id, msg.data);
           } else if (msg.type === 'decision' && msg.device_id) {
             ingestDecision(msg);
             const prev = lastAlertRef.current[msg.device_id] || { level: 0, msg: '' };
             if (msg.level >= 1) {
-              if (msg.level > prev.level || msg.msg !== prev.msg) {
+              if (prev.level === 0 || msg.level > prev.level) {
                 lastAlertRef.current[msg.device_id] = { level: msg.level, msg: msg.msg || '' };
                 Haptics.notificationAsync(
                   msg.level >= 2 ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Warning

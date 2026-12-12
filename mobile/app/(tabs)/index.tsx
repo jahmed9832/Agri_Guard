@@ -173,6 +173,26 @@ export default function HomeScreen() {
           ]);
         }
         ingestTelemetry(st.id, st);
+        if (st.alert) {
+          ingestDecision({
+            type: 'decision',
+            device_id: st.id,
+            ts: st.ts || Math.floor(Date.now() / 1000),
+            seq_ref: st.seq || 0,
+            level: st.alert.level ?? 0,
+            risk: st.alert.level >= 2 ? 0.85 : st.alert.level === 1 ? 0.45 : 0.05,
+            remaining_h: st.shelf?.remaining_h ?? 48,
+            confidence: st.sensors?.gas_confidence ?? 0.9,
+            msg: st.alert.text || 'ALL GOOD',
+            msg2: st.alert.sub || '',
+            advice_en: st.alert.sub || '',
+            advice_bn: st.alert.sub || '',
+            reasons: [],
+            model: 'edge-local',
+            model_kind: 'edge',
+            synthetic: false,
+          });
+        }
         if (!localMode) setLocalMode(true, localIp || '192.168.4.1');
       } catch {
         if (localMode && ++localMisses >= 2) {
@@ -457,20 +477,7 @@ export default function HomeScreen() {
                 </Pressable>
                 <Pressable
                   style={[styles.actionBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border, borderWidth: 1 }]}
-                  onPress={() => {
-                    if (pTel?.monitoring?.state === 'warmup') {
-                      Alert.alert(
-                        'MQ135 Warming Up',
-                        `Sensor still warming (${pTel.monitoring.gas_warmup_left_s ?? 0}s left). Wait for auto-calibration or calibrate now?`,
-                        [
-                          { text: 'Wait (Auto)', onPress: () => quickCmd('calibrate', {}, t('home.calibrate_room')) },
-                          { text: 'Calibrate Now', onPress: () => quickCmd('calibrate', { force: true }, t('home.calibrate_room')) },
-                        ]
-                      );
-                    } else {
-                      quickCmd('calibrate', {}, t('home.calibrate_room'));
-                    }
-                  }}
+                  onPress={() => quickCmd('calibrate', {}, t('home.calibrate_room'))}
                 >
                   <Sliders size={16} color={theme.text} />
                   <Text style={[styles.actionTxt, { color: theme.text }]} numberOfLines={2}>{t('home.calibrate_room')}</Text>

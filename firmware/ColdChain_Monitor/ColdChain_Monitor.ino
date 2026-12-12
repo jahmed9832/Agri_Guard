@@ -1,19 +1,30 @@
 /*
   ======================================================================
-   AGRIGUARD COLD-CHAIN & SPOILAGE DETECTOR  -  Firmware v4.3.3
+   AGRIGUARD COLD-CHAIN & SPOILAGE DETECTOR  -  Firmware v4.3.4
    ESP32 + MQ135 + DHT11 + 128x64 OLED (SH1106) + 3 buttons + LED + buzzer
   ======================================================================
-   v4.3.3 CHANGES (button responsiveness / smoothness):
-     - Buttons are now sampled by a dedicated high-priority FreeRTOS task
-       (2 ms sample period, 10 ms debounce). Short/Long events go into a
-       queue, so NO press can be lost even if loop() is busy with DHT,
-       OLED I2C transfer, WebServer, TLS, etc.
-     - loop() drains the button queue several times per cycle, so the
-       reaction latency is a few ms.
-     - Serial telemetry is now NON-BLOCKING (old Serial.println of a 1.5KB
-       JSON blocked loop() for ~130 ms every 2 s at 115200 baud).
-     - First press while logo splash is showing only skips the splash
-       (no accidental crop selection / mute).
+   v4.3.4 CHANGES (alerts / LED / buzzer / notifications / cloud):
+     - LED + buzzer are driven by their own FreeRTOS task (10 ms period),
+       so blinking and beeps are never delayed by OLED/I2C/WebServer/TLS.
+     - Power-on self test: RED -> YELLOW -> GREEN -> beep (wiring check).
+       LED_ACTIVE_HIGH / BUZZER_ACTIVE_HIGH flags for active-low wiring.
+     - Buzzer reacts immediately: WARN = 3 beeps at once + reminder chirp,
+       CRIT = continuous double-beep. Auto-silence is now 10 s (WARN) /
+       30 s (CRIT) and CRIT re-sounds 30 s after being silenced.
+     - SUDDEN-CHANGE detectors (work even before calibration):
+         * Gas: Rs drop vs a slow self-tracking baseline (ignores slow
+           MQ135 drift, catches spikes in ~1.5 s).
+         * Humidity: rise vs the lowest value of the last ~30 s.
+       Absolute limits (calibrated normal, profile ratios) still apply.
+     - False-alert reduction: DHT median-of-3 filter, trimmed-mean ADC,
+       sustained-tick confirmation (WARN 1.5 s, CRIT 1 s), 8 s clear hold.
+     - ONE notification per incident: status JSON carries alert.episode
+       (id) and alert.notify (true in exactly one message per incident
+       / per level escalation). Event tag "alert_escalate" is also sent
+       only for that one message (other updates use "alert_update").
+       Backend/app should notify ONLY when alert.notify == true.
+     - Cloud: status pushed every 1 s while an alert is active, net task
+       polls every 10 ms, shorter HTTP fallback timeouts.
    ----------------------------------------------------------------------
    Libraries (Arduino Library Manager):
      - U8g2                      (olikraus)           >= 2.35
@@ -40,8 +51,8 @@
    CONTROL MODEL:
      Buttons, Local REST/WS, Cloud WebSocket, HTTP Fallback, and USB-Serial
      all go through execCommand() / control helpers. Last command wins.
-     Alerts are decided ONLY by local calibrated sensors. Cloud decisions
-     just supply msg/msg2 text while a local alert is active.
+     Alerts are decided ONLY by local sensors. Cloud decisions just supply
+     msg/msg2 text while a local alert is active.
   ======================================================================
 */
 
@@ -64,7 +75,7 @@
 #include <time.h>
 #include <math.h>
 
-#define FW_VERSION "4.3.3"
+#define FW_VERSION "4.3.4"
 
 // ======================================================================
 //  USER CONFIG
@@ -87,6 +98,10 @@ constexpr int LED_YEL_PIN = 17;
 constexpr int LED_GRN_PIN = 19;
 constexpr int BUZZER_PIN  = 23;
 constexpr int VBAT_PIN    = 35;  // optional battery divider (100k+100k) on ADC1
+
+// --- Output polarity (set false if LED/buzzer is wired to 3V3 = active LOW) ---
+constexpr bool LED_ACTIVE_HIGH    = true;
+constexpr bool BUZZER_ACTIVE_HIGH = true;
 
 // --- Sensor selection (change DHT11 -> DHT22 for research-grade accuracy) ---
 #define CLIMATE_SENSOR_TYPE DHT11
@@ -114,18 +129,36 @@ constexpr float    HUM_DELTA_WARN     = 15.0f;  // +15% from calibrated normal -
 constexpr float    HUM_DELTA_CRIT     = 30.0f;  // +30% from calibrated normal -> CRIT
 constexpr float    CAL_MAX_BASE_KOHM  = 350.0f; // above this MQ135 heater is not working (needs 5V) -> calibration refused
 constexpr bool     REQUIRE_CAL_EVERY_BOOT = true;
-constexpr uint8_t  ESCALATE_S         = 8;      // 4.0s (8 ticks @ 2Hz) sustain before alert
-constexpr uint8_t  CLEAR_S            = 6;      // 3.0s (6 ticks @ 2Hz) clear hysteresis
 constexpr uint8_t  CAL_STEPS          = 10;
 constexpr uint32_t DHT_STALE_MS       = 30000;
 constexpr uint32_t DECISION_TTL_MS    = 15000;
 constexpr size_t   OFFLINE_MAX_LINES  = 2000;
 constexpr const char* OFFLINE_LOG_PATH = "/offline_buf.ndjson";
 
+// --- Alert timing (ticks are 500 ms) ---
+constexpr uint8_t  ESC_TICKS_WARN     = 3;      // 1.5 s sustained before WARN
+constexpr uint8_t  ESC_TICKS_CRIT     = 2;      // 1.0 s sustained before CRIT
+constexpr uint8_t  CLEAR_TICKS        = 16;     // 8 s clean before level drops (no flapping)
+constexpr unsigned long AUTO_MUTE_WARN_MS = 10000UL;  // WARN buzzer self-silences after 10 s
+constexpr unsigned long AUTO_MUTE_CRIT_MS = 30000UL;  // CRIT buzzer self-silences after 30 s
+constexpr unsigned long CRIT_RESOUND_MS   = 30000UL;  // silenced CRIT re-sounds after 30 s
+constexpr unsigned long NOTIFY_REARM_MS   = 120000UL; // new notification only after 2 min without alert
+
+// --- Sudden-change detectors ---
+constexpr float GAS_JUMP_WARN   = 0.10f;   // Rs dropped 10% vs slow baseline -> WARN
+constexpr float GAS_JUMP_CRIT   = 0.22f;   // Rs dropped 22% vs slow baseline -> CRIT
+constexpr float GAS_JUMP_HYST   = 0.03f;
+constexpr float GAS_JUMP_FREEZE = 0.05f;   // baseline stops following when drop >= 5%
+constexpr float HUM_RISE_WARN   = 8.0f;    // +8 %RH within ~30 s -> WARN
+constexpr float HUM_RISE_CRIT   = 15.0f;   // +15 %RH within ~30 s -> CRIT
+constexpr float HUM_RISE_HYST   = 3.0f;
+constexpr int   HUM_HIST_N      = 15;      // ~31 s of DHT samples
+constexpr int   HUM_HIST_MIN    = 6;       // need >= 6 samples before judging
+
 // --- Button timing ---
 constexpr uint8_t       BTN_SAMPLE_MS      = 2;     // button task sample period
 constexpr uint8_t       BTN_STABLE_SAMPLES = 5;     // 5 x 2ms = 10ms press debounce
-constexpr uint8_t       BTN_RELEASE_SAMPLES = 20;   // 20 x 2ms = 40ms release debounce (prevents hold-bounce -> fake short press)
+constexpr uint8_t       BTN_RELEASE_SAMPLES = 20;   // 20 x 2ms = 40ms release debounce
 constexpr unsigned long LONG_PRESS_MS      = 650;
 
 // ======================================================================
@@ -176,7 +209,7 @@ const Profile DEFAULT_PROFILES[MAX_PROFILES] = {
   // code     name            rWarn  rCrit  tMax   tMin   hMax   shelfH  q10
   { "VEG",    "VEGETABLE",    0.85f, 0.65f, 28.0f,  1.0f, 90.0f,  48.0f, 2.5f },
   { "FRUIT",  "FRUITS",       0.88f, 0.68f, 26.0f,  8.0f, 82.0f,  96.0f, 2.3f },
-  { "MILK",   "MILK/LIQUID",  0.90f, 0.72f, 10.0f,  1.0f, 80.0f,   5.0f, 3.0f },
+  { "MILK",   "MILK/LIQUID",  0.86f, 0.70f, 10.0f,  1.0f, 80.0f,   5.0f, 3.0f },
   { "GRAIN",  "GRAIN",        0.86f, 0.68f, 30.0f,  5.0f, 65.0f, 720.0f, 1.8f }
 };
 
@@ -200,15 +233,19 @@ enum AlertLevel : uint8_t { ALERT_NONE = 0, ALERT_WARN = 1, ALERT_CRIT = 2 };
 enum CmdSrc     : uint8_t { SRC_MANUAL = 0, SRC_APP = 1, SRC_CLOUD = 2, SRC_SERIAL = 3 };
 const char* const SRC_NAMES[] = { "MANUAL", "APP", "CLOUD", "USB" };
 
-constexpr uint16_t R_GAS_WARN   = 1 << 0;
-constexpr uint16_t R_GAS_CRIT   = 1 << 1;
-constexpr uint16_t R_TEMP_HI    = 1 << 2;
-constexpr uint16_t R_TEMP_LO    = 1 << 3;
-constexpr uint16_t R_HUM_HI     = 1 << 4;
-constexpr uint16_t R_SHELF_WARN = 1 << 5;
-constexpr uint16_t R_SHELF_CRIT = 1 << 6;
-constexpr uint16_t R_RATE       = 1 << 7;
-constexpr uint16_t R_SENSOR     = 1 << 8;
+constexpr uint16_t R_GAS_WARN       = 1 << 0;
+constexpr uint16_t R_GAS_CRIT       = 1 << 1;
+constexpr uint16_t R_TEMP_HI        = 1 << 2;
+constexpr uint16_t R_TEMP_LO        = 1 << 3;
+constexpr uint16_t R_HUM_HI         = 1 << 4;
+constexpr uint16_t R_SHELF_WARN     = 1 << 5;
+constexpr uint16_t R_SHELF_CRIT     = 1 << 6;
+constexpr uint16_t R_RATE           = 1 << 7;
+constexpr uint16_t R_SENSOR         = 1 << 8;
+constexpr uint16_t R_GAS_JUMP       = 1 << 9;
+constexpr uint16_t R_GAS_JUMP_CRIT  = 1 << 10;
+constexpr uint16_t R_HUM_RISE       = 1 << 11;
+constexpr uint16_t R_HUM_RISE_CRIT  = 1 << 12;
 
 // Button events produced by the button task, consumed by loop()
 enum BtnId   : uint8_t { BTN_ID_NAV = 0, BTN_ID_ACT = 1, BTN_ID_SYS = 2 };
@@ -274,6 +311,15 @@ float ratioDropPerMin = 0.0f;
 float lastRatePerH = 0.0f, remainingH = 999.0f;
 uint32_t seqCounter = 0;
 
+// sudden-change state
+float gasSlow = -1.0f;            // slow self-tracking Rs baseline (kOhm)
+float gasJumpFrac = 0.0f;         // (gasSlow - Rs) / gasSlow, positive when gas rises
+float humHist[HUM_HIST_N];
+uint8_t humHistCount = 0, humHistHead = 0;
+float humRise = 0.0f;             // current RH minus lowest RH of last ~30 s
+float dhtTBuf[3], dhtHBuf[3];
+uint8_t dhtFill = 0, dhtIdx = 0;
+
 // baseline drift tracker
 unsigned long driftStableStartMs = 0;
 unsigned long lastDriftNudgeMs   = 0;
@@ -308,6 +354,14 @@ unsigned long alertStartedMs = 0;
 uint8_t escCnt = 0, clearCnt = 0;
 const char* eventTag = "boot";
 
+// one-notification-per-incident state
+uint32_t alertEpisodeId = 0;
+AlertLevel episodeMaxLevel = ALERT_NONE;
+unsigned long episodeLastActiveMs = 0;
+volatile bool notifyPending = false;
+volatile bool statusHasNotify = false;
+uint32_t localNotifiedKey = 0;
+
 // UI state (2 pages + auto alert screen)
 bool screenSleep = false;
 uint8_t uiPage = 0;
@@ -316,8 +370,8 @@ unsigned long lastActivityMs = 0;
 bool toastActive = false; unsigned long toastUntil = 0;
 unsigned long logoSplashUntil = 0;
 char toastTitle[24] = "", toastSub[24] = "";
-bool beepActive = false; unsigned long beepUntil = 0;
-bool testActive = false; unsigned long testUntil = 0;
+volatile bool beepActive = false; volatile unsigned long beepUntil = 0;
+volatile bool testActive = false; volatile unsigned long testUntil = 0;
 uint8_t lastCtrlSrc = SRC_MANUAL;
 
 // calibration state machine
@@ -361,6 +415,7 @@ QueueHandle_t btnQueue = nullptr;
 String serialOut;
 size_t serialPos = 0;
 
+bool gasWarmedUp();
 void renderUI();
 void publishNow();
 void queueCloudSend(const String& msg);
@@ -377,6 +432,13 @@ static inline bool deadlineReached(unsigned long deadline) {
 static float rnd(float v, int d) {
   float m = powf(10.0f, (float)d);
   return roundf(v * m) / m;
+}
+
+static inline void ledWrite(int pin, bool on) { digitalWrite(pin, (on == LED_ACTIVE_HIGH) ? HIGH : LOW); }
+static inline void buzWrite(bool on)          { digitalWrite(BUZZER_PIN, (on == BUZZER_ACTIVE_HIGH) ? HIGH : LOW); }
+
+static float med3(float a, float b, float c) {
+  return fmaxf(fminf(a, b), fminf(fmaxf(a, b), c));
 }
 
 bool validDht() {
@@ -407,8 +469,16 @@ void updateGasConfidence() {
   }
 }
 
-void startBeep(unsigned long ms) { beepActive = true; beepUntil = millis() + ms; }
+void startBeep(unsigned long ms) { beepUntil = millis() + ms; beepActive = true; }
 void markActivity() { lastActivityMs = millis(); }
+
+// Forget any running alert + notification episode (profile change, recalibration, ...)
+void clearAlertState() {
+  localAlert = ALERT_NONE; currentAlert = ALERT_NONE;
+  escCnt = clearCnt = 0;
+  episodeMaxLevel = ALERT_NONE;
+  notifyPending = false;
+}
 
 void fmtDuration(float hours, char* out, size_t n) {
   if (hours >= 990.0f) { snprintf(out, n, ">40d"); return; }
@@ -590,6 +660,8 @@ void replayOfflineSamples() {
     String line = f.readStringUntil('\n');
     line.trim();
     if (line.length() < 10) continue;
+    // buffered samples must never trigger a push notification
+    line.replace("\"notify\":true", "\"notify\":false");
     int idx = line.indexOf("\"buffered\":false");
     if (idx > 0) line.replace("\"buffered\":false", "\"buffered\":true");
     queueCloudSend(line);
@@ -608,14 +680,18 @@ void replayOfflineSamples() {
 // ======================================================================
 //  SENSOR MATH
 // ======================================================================
+// 16 samples, highest and lowest dropped -> much less ADC noise than a plain mean
 float readAdcVolts() {
-  uint32_t mvSum = 0;
-  constexpr int samples = 8;
+  uint32_t sum = 0, mn = 0xFFFFFFFFu, mx = 0;
+  constexpr int samples = 16;
   for (int i = 0; i < samples; i++) {
-    mvSum += analogReadMilliVolts(MQ135_PIN);
-    delayMicroseconds(100);
+    uint32_t v = analogReadMilliVolts(MQ135_PIN);
+    sum += v;
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+    delayMicroseconds(80);
   }
-  return (mvSum / (float)samples) / 1000.0f;
+  return ((sum - mn - mx) / (float)(samples - 2)) / 1000.0f;
 }
 
 float calcRs(float vOut) {
@@ -641,8 +717,8 @@ float emaRs = -1.0f;
 
 float smoothRs(float newRs) {
   if (emaRs < 0.0f) { emaRs = newRs; return emaRs; }
-  // Fast-attack EMA: 0.65 on gas spike (Rs drop), 0.45 on recovery
-  float alpha = (newRs < emaRs) ? 0.65f : 0.45f;
+  // Fast-attack EMA: 0.5 on gas spike (Rs drop), 0.35 on recovery
+  float alpha = (newRs < emaRs) ? 0.50f : 0.35f;
   emaRs = alpha * newRs + (1.0f - alpha) * emaRs;
   return emaRs;
 }
@@ -665,6 +741,37 @@ float calcDewPoint(float tempC, float humPct) {
 float ratioNorm(float r) {
   float n = (r - 0.50f) / 0.55f;
   return constrain(n, 0.0f, 1.0f);
+}
+
+// ---- humidity sudden-rise tracker (called on every good DHT sample) ----
+void pushHumSample(float h) {
+  humHist[humHistHead] = h;
+  humHistHead = (humHistHead + 1) % HUM_HIST_N;
+  if (humHistCount < HUM_HIST_N) humHistCount++;
+}
+
+void updateHumRise() {
+  if (humHistCount < HUM_HIST_MIN || isnan(lastHum)) { humRise = 0.0f; return; }
+  float mn = 1000.0f;
+  for (int i = 1; i < humHistCount; i++) {      // i = 0 is the newest sample, skip it
+    int idx = (humHistHead - 1 - i + 2 * HUM_HIST_N) % HUM_HIST_N;
+    if (humHist[idx] < mn) mn = humHist[idx];
+  }
+  humRise = (mn > 999.0f) ? 0.0f : (lastHum - mn);
+  if (humRise < 0.0f) humRise = 0.0f;
+}
+
+// ---- gas sudden-change tracker (called every 500 ms tick) ----
+void updateGasSlow() {
+  if (!gasWarmedUp() || !validGas()) { gasSlow = -1.0f; gasJumpFrac = 0.0f; return; }
+  if (gasSlow < 0.0f) { gasSlow = lastRs; gasJumpFrac = 0.0f; return; }
+  gasJumpFrac = (gasSlow - lastRs) / gasSlow;
+  if (gasJumpFrac < GAS_JUMP_FREEZE) {
+    float a = (lastRs < gasSlow) ? 0.003f : 0.006f;   // tau ~ 2-4 min
+    gasSlow += a * (lastRs - gasSlow);
+  } else {
+    gasSlow += 0.0001f * (lastRs - gasSlow);          // event in progress: almost frozen
+  }
 }
 
 void trackBaselineDrift() {
@@ -741,12 +848,27 @@ bool gasWarmedUp() {
 uint16_t computeReasons() {
   const Profile& p = profiles[currentProfileIdx];
   uint16_t r = 0;
+  bool dhtOk = validDht();
 
-  // No alerts before room calibration
-  if (!sessionCalibrated) return 0;
+  // ---- sudden-change detectors: active even before calibration ----
+  if (dhtOk) {
+    bool wasCrit = currentReasons & R_HUM_RISE_CRIT;
+    bool wasAny  = currentReasons & (R_HUM_RISE | R_HUM_RISE_CRIT);
+    if (humRise >= (HUM_RISE_CRIT - (wasCrit ? HUM_RISE_HYST : 0.0f))) r |= R_HUM_RISE_CRIT;
+    else if (humRise >= (HUM_RISE_WARN - (wasAny ? HUM_RISE_HYST : 0.0f))) r |= R_HUM_RISE;
+  }
+  if (gasWarmedUp() && gasSlow > 0.0f && validGas()) {
+    bool wasCrit = currentReasons & R_GAS_JUMP_CRIT;
+    bool wasAny  = currentReasons & (R_GAS_JUMP | R_GAS_JUMP_CRIT);
+    if (gasJumpFrac >= (GAS_JUMP_CRIT - (wasCrit ? GAS_JUMP_HYST : 0.0f))) r |= R_GAS_JUMP_CRIT;
+    else if (gasJumpFrac >= (GAS_JUMP_WARN - (wasAny ? GAS_JUMP_HYST : 0.0f))) r |= R_GAS_JUMP;
+  }
+
+  // Absolute limits need the room calibration
+  if (!sessionCalibrated) return r;
 
   // Fail-safe: alert if climate sensor is disconnected/stale
-  if (!validDht()) {
+  if (!dhtOk) {
     r |= R_SENSOR;
   } else {
     float effMax = effTempMax(p);
@@ -760,7 +882,7 @@ uint16_t computeReasons() {
     if (lastHum >= (humLim - hHum)) r |= R_HUM_HI;
   }
 
-  // Gas alerts & gas fault only after 180s MQ135 heater warm-up
+  // Gas alerts & gas fault only after MQ135 heater warm-up
   static unsigned long gasBadSinceMs = 0;
   if (gasWarmedUp() && gasCalibrated) {
     if (!validGas()) {
@@ -789,11 +911,13 @@ uint16_t computeReasons() {
 AlertLevel levelFromReasons(uint16_t r) {
   bool gasAny  = r & (R_GAS_WARN | R_GAS_CRIT);
   bool climate = r & (R_TEMP_HI | R_HUM_HI);
-  if (r & (R_GAS_CRIT | R_SHELF_CRIT)) return ALERT_CRIT;
-  if (!isnan(tempBase) && validDht() && fabsf(lastTemp - tempBase) >= TEMP_DELTA_CRIT) return ALERT_CRIT;
-  if (!isnan(humBase) && validDht() && (lastHum - humBase) >= HUM_DELTA_CRIT) return ALERT_CRIT;
+  if (r & (R_GAS_CRIT | R_SHELF_CRIT | R_GAS_JUMP_CRIT | R_HUM_RISE_CRIT)) return ALERT_CRIT;
+  if (sessionCalibrated) {
+    if (!isnan(tempBase) && validDht() && fabsf(lastTemp - tempBase) >= TEMP_DELTA_CRIT) return ALERT_CRIT;
+    if (!isnan(humBase) && validDht() && (lastHum - humBase) >= HUM_DELTA_CRIT) return ALERT_CRIT;
+  }
   if (gasAny && climate) return ALERT_CRIT;
-  if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE | R_SENSOR)) return ALERT_WARN;
+  if (r & (R_GAS_WARN | R_TEMP_HI | R_TEMP_LO | R_HUM_HI | R_SHELF_WARN | R_RATE | R_SENSOR | R_GAS_JUMP | R_HUM_RISE)) return ALERT_WARN;
   return ALERT_NONE;
 }
 
@@ -810,17 +934,33 @@ bool hasFreshCloudDecision() {
 void syncEffectiveAlert(AlertLevel newLocal) {
   AlertLevel oldEffective = currentAlert;
   localAlert = newLocal;
-  // Alert strictly follows local calibrated sensors (cloud never raises or holds hardware alert)
+  // Alert strictly follows local sensors (cloud never raises or holds hardware alert)
   currentAlert = localAlert;
 
   if (currentAlert > oldEffective) {
+    unsigned long nowMs = millis();
     alertDismissed = false;
     autoMuteDone = false;
-    alertStartedMs = millis();
+    alertStartedMs = nowMs;
     if (currentAlert == ALERT_CRIT) alarmMuted = false;
     if (screenSleep) { screenSleep = false; u8g2.setPowerSave(0); }
     if (bootStage == STAGE_CROP_MENU) bootStage = STAGE_RUNNING;   // new alert closes the crop menu
-    eventTag = "alert_escalate";
+
+    // ONE notification per incident (or per level escalation inside one incident)
+    bool newEpisode = (episodeMaxLevel == ALERT_NONE) || ((nowMs - episodeLastActiveMs) > NOTIFY_REARM_MS);
+    if (newEpisode) {
+      alertEpisodeId++;
+      episodeMaxLevel = currentAlert;
+      notifyPending = true;
+      eventTag = "alert_escalate";
+    } else if (currentAlert > episodeMaxLevel) {
+      episodeMaxLevel = currentAlert;
+      notifyPending = true;
+      eventTag = "alert_escalate";
+    } else {
+      eventTag = "alert_update";     // same incident re-triggering: no new notification
+    }
+    episodeLastActiveMs = nowMs;
     pushNow = true;
   } else if (currentAlert < oldEffective) {
     eventTag = (currentAlert == ALERT_NONE) ? "alert_clear" : "alert_reduce";
@@ -835,37 +975,46 @@ void updateAlertState() {
   AlertLevel nextLocal = localAlert;
   if (raw > localAlert) {
     clearCnt = 0;
-    if (++escCnt >= ESCALATE_S) { escCnt = 0; nextLocal = raw; }
+    uint8_t need = (raw == ALERT_CRIT) ? ESC_TICKS_CRIT : ESC_TICKS_WARN;
+    if (++escCnt >= need) { escCnt = 0; nextLocal = raw; }
   } else if (raw < localAlert) {
     escCnt = 0;
-    if (++clearCnt >= CLEAR_S) { clearCnt = 0; nextLocal = raw; }
+    if (++clearCnt >= CLEAR_TICKS) { clearCnt = 0; nextLocal = raw; }
   } else {
     escCnt = clearCnt = 0;
   }
   syncEffectiveAlert(nextLocal);
 
-  // Auto-mute once after 5 seconds (allows manual unmute & tracks muteSinceMs accurately)
+  unsigned long nowMs = millis();
+  if (currentAlert != ALERT_NONE) {
+    episodeLastActiveMs = nowMs;
+  } else if (episodeMaxLevel != ALERT_NONE && (nowMs - episodeLastActiveMs) > NOTIFY_REARM_MS) {
+    episodeMaxLevel = ALERT_NONE;     // incident over, next alert = new notification
+  }
+
+  // Auto-silence once (user can still unmute with BTN2 / app)
+  unsigned long autoMuteMs = (currentAlert == ALERT_CRIT) ? AUTO_MUTE_CRIT_MS : AUTO_MUTE_WARN_MS;
   if (currentAlert != ALERT_NONE && !autoMuteDone && alertStartedMs > 0 &&
-      (millis() - alertStartedMs) >= 5000UL) {
+      (nowMs - alertStartedMs) >= autoMuteMs) {
     autoMuteDone = true;
     alarmMuted = true;
-    muteSinceMs = millis();
+    muteSinceMs = nowMs;
     alertDismissed = true;
   }
 
-  // Re-sound critical alarm every 60s if critical condition persists
+  // Re-sound critical alarm if critical condition persists
   if (currentAlert == ALERT_CRIT && alarmMuted && muteSinceMs > 0 &&
-      (millis() - muteSinceMs) >= 60000UL) {
+      (nowMs - muteSinceMs) >= CRIT_RESOUND_MS) {
     alarmMuted = false;
     autoMuteDone = false;
-    alertStartedMs = millis();
+    alertStartedMs = nowMs;
   }
 
   if (alarmMuted && currentAlert == ALERT_WARN && cfg.autoUnmuteMin > 0 &&
-      muteSinceMs > 0 && (millis() - muteSinceMs) > (unsigned long)cfg.autoUnmuteMin * 60000UL) {
+      muteSinceMs > 0 && (nowMs - muteSinceMs) > (unsigned long)cfg.autoUnmuteMin * 60000UL) {
     alarmMuted = false;
     autoMuteDone = false;
-    alertStartedMs = millis();
+    alertStartedMs = nowMs;
   }
 }
 
@@ -880,6 +1029,8 @@ uint8_t computeLocalRiskPct() {
   }
   const Profile& p = profiles[currentProfileIdx];
   float r = consumedFrac * 40.0f + (validGas() ? gasSpoilFrac() * 55.0f : 0.0f);
+  if (gasJumpFrac > 0.0f) r += fminf(40.0f, gasJumpFrac * 150.0f);
+  if (humRise > 0.0f)     r += fminf(30.0f, humRise * 2.0f);
   if (validDht()) {
     float effMax = effTempMax(p);
     float effMin = effTempMin(p);
@@ -894,16 +1045,28 @@ uint8_t computeLocalRiskPct() {
 }
 
 void getLocalMessages(char* msg, size_t n1, char* msg2, size_t n2) {
+  if (currentAlert == ALERT_NONE) {
+    char dur[14];
+    fmtDuration(remainingH, dur, sizeof(dur));
+    strlcpy(msg, "ALL GOOD", n1);
+    if (!sessionCalibrated) strlcpy(msg2, "Hold BTN2: Calib", n2);
+    else snprintf(msg2, n2, "Max ~%s", dur);
+    return;
+  }
   uint16_t r = currentReasons;
-  if (r & R_GAS_CRIT)       { strlcpy(msg, "SPOILING!", n1);      strlcpy(msg2, "Check cargo now", n2); }
-  else if (r & R_SHELF_CRIT){ strlcpy(msg, "LIFE ENDING", n1);    strlcpy(msg2, "Sell or use now", n2); }
-  else if (r & R_GAS_WARN)  { strlcpy(msg, "EARLY SPOILAGE", n1); strlcpy(msg2, "Inspect cargo", n2); }
-  else if (r & R_RATE)      { strlcpy(msg, "GAS RISING", n1);     strlcpy(msg2, "Inspect soon", n2); }
-  else if (r & R_TEMP_HI)   { strlcpy(msg, "TOO HOT", n1);        strlcpy(msg2, "Cool the cargo", n2); }
-  else if (r & R_TEMP_LO)   { strlcpy(msg, "TOO COLD", n1);       strlcpy(msg2, "Chill damage risk", n2); }
-  else if (r & R_HUM_HI)    { strlcpy(msg, "TOO HUMID", n1);      strlcpy(msg2, "Add ventilation", n2); }
-  else if (r & R_SHELF_WARN){ strlcpy(msg, "LIFE LOW", n1);       strlcpy(msg2, "Plan to sell soon", n2); }
-  else if (r & R_SENSOR)    { strlcpy(msg, "SENSOR ERROR", n1);   strlcpy(msg2, "Check wiring", n2); }
+  if (r & R_GAS_CRIT)            { strlcpy(msg, "SPOILING!", n1);      strlcpy(msg2, "Check cargo now", n2); }
+  else if (r & R_GAS_JUMP_CRIT)  { strlcpy(msg, "GAS SPIKE!", n1);     strlcpy(msg2, "Ventilate & check", n2); }
+  else if (r & R_HUM_RISE_CRIT)  { strlcpy(msg, "HUMID SPIKE!", n1);   strlcpy(msg2, "Add ventilation", n2); }
+  else if (r & R_SHELF_CRIT)     { strlcpy(msg, "LIFE ENDING", n1);    strlcpy(msg2, "Sell or use now", n2); }
+  else if (r & R_GAS_WARN)       { strlcpy(msg, "EARLY SPOILAGE", n1); strlcpy(msg2, "Inspect cargo", n2); }
+  else if (r & R_GAS_JUMP)       { strlcpy(msg, "GAS RISING", n1);     strlcpy(msg2, "Check air & cargo", n2); }
+  else if (r & R_RATE)           { strlcpy(msg, "GAS RISING", n1);     strlcpy(msg2, "Inspect soon", n2); }
+  else if (r & R_HUM_RISE)       { strlcpy(msg, "HUMID RISING", n1);   strlcpy(msg2, "Check ventilation", n2); }
+  else if (r & R_TEMP_HI)        { strlcpy(msg, "TOO HOT", n1);        strlcpy(msg2, "Cool the cargo", n2); }
+  else if (r & R_TEMP_LO)        { strlcpy(msg, "TOO COLD", n1);       strlcpy(msg2, "Chill damage risk", n2); }
+  else if (r & R_HUM_HI)         { strlcpy(msg, "TOO HUMID", n1);      strlcpy(msg2, "Add ventilation", n2); }
+  else if (r & R_SHELF_WARN)     { strlcpy(msg, "LIFE LOW", n1);       strlcpy(msg2, "Plan to sell soon", n2); }
+  else if (r & R_SENSOR)         { strlcpy(msg, "SENSOR ERROR", n1);   strlcpy(msg2, "Check wiring", n2); }
   else {
     char dur[14];
     fmtDuration(remainingH, dur, sizeof(dur));
@@ -920,7 +1083,7 @@ void getActiveMessages(char* msg, size_t n1, char* msg2, size_t n2) {
     strlcpy(cMsg, cloudDec.msg, sizeof(cMsg));
     strlcpy(cMsg2, cloudDec.msg2, sizeof(cMsg2));
     xSemaphoreGive(jsonMutex);
-    if (cMsg[0]) {
+    if (cMsg[0] && strcmp(cMsg, "ALL GOOD") != 0 && strcmp(cMsg, "WARMING UP") != 0 && strcmp(cMsg, "AWAITING CAL") != 0) {
       strlcpy(msg, cMsg, n1);
       strlcpy(msg2, cMsg2[0] ? cMsg2 : "Check AgriGuard", n2);
       return;
@@ -930,29 +1093,35 @@ void getActiveMessages(char* msg, size_t n1, char* msg2, size_t n2) {
 }
 
 // ======================================================================
-//  LED / BUZZER OUTPUTS
+//  LED / BUZZER OUTPUTS  (run by outputTask every 10 ms, independent of loop())
 // ======================================================================
 void updateOutputs() {
   unsigned long now = millis();
   bool red = false, yel = false, grn = false, buz = false;
 
   if (testActive && !deadlineReached(testUntil)) {
-    red = ((now / 100) % 2 == 0); yel = true; grn = true;
+    red = ((now / 100) % 2 == 0); yel = ((now / 100) % 2 == 1); grn = true;
     buz = ((now % 400) < 150);
   } else {
     testActive = false;
     if (!calActive) {
-      switch (currentAlert) {
+      AlertLevel lvl = currentAlert;
+      unsigned long t = (alertStartedMs > 0) ? (now - alertStartedMs) : now;
+      switch (lvl) {
         case ALERT_NONE:
           grn = (gasConfidence < 0.80f) ? ((now / 900) % 2 == 0) : true;
           break;
         case ALERT_WARN:
-          red = ((now / 500) % 2 == 0);
+          red = ((now / 300) % 2 == 0);          // clearly visible 1.7 Hz blink
           yel = true;
-          if (!alarmMuted && cfg.buzzerEnabled) buz = ((now % 3000) < 100);
+          if (!alarmMuted && cfg.buzzerEnabled) {
+            if (t < 3000) buz = ((t % 1000) < 200);   // 3 beeps right away
+            else          buz = ((t % 5000) < 150);   // reminder chirp
+          }
           break;
         case ALERT_CRIT:
-          red = ((now / 250) % 2 == 0);  // 2 Hz sync with OLED invert
+          red = ((now / 125) % 2 == 0);          // fast 4 Hz blink
+          yel = !red;
           if (!alarmMuted && cfg.buzzerEnabled) {
             unsigned long c = now % 500;
             buz = (c < 120) || (c >= 200 && c < 320);
@@ -964,10 +1133,24 @@ void updateOutputs() {
   if (beepActive) {
     if (deadlineReached(beepUntil)) beepActive = false; else buz = true;
   }
-  digitalWrite(LED_RED_PIN, red);
-  digitalWrite(LED_YEL_PIN, yel);
-  digitalWrite(LED_GRN_PIN, grn);
-  digitalWrite(BUZZER_PIN, buz);
+  ledWrite(LED_RED_PIN, red);
+  ledWrite(LED_YEL_PIN, yel);
+  ledWrite(LED_GRN_PIN, grn);
+  buzWrite(buz);
+}
+
+void outputTask(void*) {
+  for (;;) {
+    updateOutputs();
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
+
+void ledSelfTest() {
+  ledWrite(LED_RED_PIN, true);  delay(120); ledWrite(LED_RED_PIN, false);
+  ledWrite(LED_YEL_PIN, true);  delay(120); ledWrite(LED_YEL_PIN, false);
+  ledWrite(LED_GRN_PIN, true);  delay(120); ledWrite(LED_GRN_PIN, false);
+  buzWrite(true); delay(60); buzWrite(false);
 }
 
 // ======================================================================
@@ -1054,7 +1237,8 @@ void drawPageHome() {
   uint8_t riskPct = computeLocalRiskPct();
   char stateBuf[16];
   if (!sessionCalibrated) {
-    if (calWaitWarmup || !gasWarmedUp()) snprintf(stateBuf, sizeof(stateBuf), "WARM %lus", (unsigned long)warmupRemainingS());
+    if (currentAlert != ALERT_NONE) strlcpy(stateBuf, "ALERT!", sizeof(stateBuf));
+    else if (calWaitWarmup || !gasWarmedUp()) snprintf(stateBuf, sizeof(stateBuf), "WARM %lus", (unsigned long)warmupRemainingS());
     else strlcpy(stateBuf, "NOT CAL", sizeof(stateBuf));
   } else if (currentAlert == ALERT_CRIT) snprintf(stateBuf, sizeof(stateBuf), "CRIT %u%%", (unsigned)riskPct);
   else if (currentAlert == ALERT_WARN) snprintf(stateBuf, sizeof(stateBuf), "WARN %u%%", (unsigned)riskPct);
@@ -1090,8 +1274,8 @@ void drawPageHome() {
   float effMin = effTempMin(p);
   bool tBad = sessionCalibrated && ok && (lastTemp > effMax || lastTemp < effMin);
   float humLim = !isnan(humBase) ? (humBase + HUM_DELTA_WARN) : p.humMax;
-  bool hBad = sessionCalibrated && ok && (lastHum >= humLim);
-  bool gBad = gasCalibrated && gasWarmedUp() && (lastRatio < p.ratioWarn);
+  bool hBad = ok && ((sessionCalibrated && lastHum >= humLim) || (currentReasons & (R_HUM_RISE | R_HUM_RISE_CRIT)));
+  bool gBad = gasWarmedUp() && ((gasCalibrated && lastRatio < p.ratioWarn) || (currentReasons & (R_GAS_JUMP | R_GAS_JUMP_CRIT)));
 
   u8g2.setFont(u8g2_font_5x7_tf);
   if (ok) snprintf(buf, sizeof(buf), "T %.1fC", lastTemp); else strlcpy(buf, "T --.-", sizeof(buf));
@@ -1104,7 +1288,7 @@ void drawPageHome() {
   u8g2.drawStr(46, 38, buf);
   u8g2.setDrawColor(1);
 
-  const char* gTxt = !gasCalibrated ? "GAS OFF" : (gBad ? "GAS !" : (gasConfidence < 0.80f ? "GAS ~" : "GAS OK"));
+  const char* gTxt = gBad ? "GAS !" : (!gasCalibrated ? "GAS OFF" : (gasConfidence < 0.80f ? "GAS ~" : "GAS OK"));
   if (gBad) { u8g2.drawBox(82, 29, 45, 11); u8g2.setDrawColor(0); }
   u8g2.drawStr(84, 38, gTxt);
   u8g2.setDrawColor(1);
@@ -1174,11 +1358,19 @@ void drawPageDetail() {
 }
 
 void drawAlertIcon(int x, int y, bool inverted) {
+  if (currentAlert == ALERT_NONE) {
+    char dur[14];
+    fmtDuration(remainingH, dur, sizeof(dur));
+    strlcpy(msg, "ALL GOOD", n1);
+    if (!sessionCalibrated) strlcpy(msg2, "Hold BTN2: Calib", n2);
+    else snprintf(msg2, n2, "Max ~%s", dur);
+    return;
+  }
   uint16_t r = currentReasons;
   if (r & (R_TEMP_HI | R_TEMP_LO)) {
     u8g2.drawFrame(x + 4, y + 1, 5, 11);
     u8g2.drawDisc(x + 6, y + 13, 3);
-  } else if (r & R_HUM_HI) {
+  } else if (r & (R_HUM_HI | R_HUM_RISE | R_HUM_RISE_CRIT)) {
     u8g2.drawTriangle(x + 6, y + 1, x + 2, y + 10, x + 10, y + 10);
     u8g2.drawDisc(x + 6, y + 11, 4);
   } else {
@@ -1196,7 +1388,7 @@ void drawAlertScreen() {
   fmtDuration(remainingH, dur, sizeof(dur));
   const Profile& p = profiles[currentProfileIdx];
 
-  bool invert = (currentAlert == ALERT_CRIT) && (((millis() / 250) % 2) == 0);
+  bool invert = (currentAlert == ALERT_CRIT) && (((millis() / 200) % 2) == 0);
   if (invert) {
     u8g2.setDrawColor(1);
     u8g2.drawBox(0, 0, 128, 64);
@@ -1214,7 +1406,8 @@ void drawAlertScreen() {
 
   u8g2.drawHLine(4, 45, 120);
   u8g2.setFont(u8g2_font_5x7_tf);
-  snprintf(foot, sizeof(foot), "%s  LEFT %s", p.code, dur);
+  if (sessionCalibrated) snprintf(foot, sizeof(foot), "%s  LEFT %s", p.code, dur);
+  else                   snprintf(foot, sizeof(foot), "%s  NOT CALIBRATED", p.code);
   drawCentered(57, foot);
   u8g2.setDrawColor(1);
 }
@@ -1356,14 +1549,15 @@ void setProfile(uint8_t idx, CmdSrc src) {
   humBase = NAN;
   tempBandC = TEMP_DELTA_WARN;
   resetBatch();
-  currentAlert = ALERT_NONE; localAlert = ALERT_NONE; escCnt = clearCnt = 0;
+  clearAlertState();
   alertStartedMs = 0; alarmMuted = false; alertDismissed = false;
   cloudDec.valid = false;
   saveBatch();
   saveSettings();
   bootStage = STAGE_CALIB_PROMPT;
   bootStageMs = millis();
-  showLogoSplash(1100);
+  if (src == SRC_MANUAL) showLogoSplash(900);
+  else showToast("CROP CHANGED", profiles[currentProfileIdx].name, 1800);
   eventTag = "profile_change";
   pushNow = true;
 }
@@ -1422,7 +1616,7 @@ void calibrationTick() {
     tempBandC = TEMP_DELTA_WARN;
     sessionCalibrated = true;
     gasCalibrated = false;
-    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
+    clearAlertState();
     resetBatch();
     shelfTick(0.0f);
     estGoodH = remainingH;
@@ -1454,6 +1648,7 @@ void calibrationTick() {
   emaRs = base;
   lastRs = base;
   lastRatio = 1.0f;
+  gasSlow = -1.0f; gasJumpFrac = 0.0f;       // sudden-change baseline restarts from clean air
   gasCalibrated = true;
   bufferFilled = false; bufferIndex = 0;
   rateCount = 0; ratioDropPerMin = 0; trendCount = 0;
@@ -1468,7 +1663,7 @@ void calibrationTick() {
   humBase = lastHum;
   tempBandC = TEMP_DELTA_WARN;
   sessionCalibrated = true;
-  localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
+  clearAlertState();
   resetBatch();
   shelfTick(0.0f);
   estGoodH = remainingH;
@@ -1534,7 +1729,7 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     bool v = o["value"] | true;
     alarmMuted = v;
     if (v) { muteSinceMs = millis(); autoMuteDone = true; alertDismissed = true; }
-    else   { autoMuteDone = true; }   // stay unmuted; don't auto-mute again after 5s
+    else   { autoMuteDone = true; }   // stay unmuted; don't auto-mute again
     showToast(v ? "ALARM MUTED" : "ALARM UNMUTED", "From app");
     return true;
   }
@@ -1578,7 +1773,7 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     cfgVersion++;
     resetBatch();
     if (sessionCalibrated) { shelfTick(0.0f); estGoodH = remainingH; }
-    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; escCnt = clearCnt = 0;
+    clearAlertState();
     cloudDec.valid = false;
     saveSettings();
     char sub[24];
@@ -1606,7 +1801,7 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
       tempBase = NAN; humBase = NAN;
       sessionCalibrated = false; gasCalibrated = false;
       tempBandC = TEMP_DELTA_WARN;
-      localAlert = ALERT_NONE; currentAlert = ALERT_NONE; currentReasons = 0; escCnt = clearCnt = 0;
+      clearAlertState(); currentReasons = 0;
       profiles[currentProfileIdx] = DEFAULT_PROFILES[currentProfileIdx];
       saveProfiles();
     }
@@ -1622,10 +1817,10 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
   }
   if (!strcmp(cmd, "clear_temp_base")) {
     tempBase = NAN; humBase = NAN;
-    sessionCalibrated = false;   // no baseline = no alerts until recalibrated
+    sessionCalibrated = false;   // no baseline = no absolute alerts until recalibrated
     gasCalibrated = false;
     tempBandC = TEMP_DELTA_WARN;
-    localAlert = ALERT_NONE; currentAlert = ALERT_NONE; currentReasons = 0; escCnt = clearCnt = 0;
+    clearAlertState(); currentReasons = 0;
     storageModeActive = false;
     targetStorageDays = 0;
     cfgVersion++;
@@ -1633,7 +1828,7 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     showToast("BASE CLEARED", "Calibrate again");
     return true;
   }
-  if (!strcmp(cmd, "test_alarm")) { testActive = true; testUntil = millis() + 3000; return true; }
+  if (!strcmp(cmd, "test_alarm")) { testUntil = millis() + 3000; testActive = true; return true; }
   if (!strcmp(cmd, "set_settings")) {
     if (o["device_name"].is<const char*>()) strlcpy(cfg.deviceName, o["device_name"].as<const char*>(), sizeof(cfg.deviceName));
     if (o["buzzer"].is<bool>()) cfg.buzzerEnabled = o["buzzer"];
@@ -1775,15 +1970,19 @@ String processBody(const String& body, CmdSrc src, bool trusted, const char* hdr
 //  STATUS JSON
 // ======================================================================
 void addReasons(JsonArray a, uint16_t r) {
-  if (r & R_GAS_CRIT)   a.add("GAS_CRIT");
-  if (r & R_GAS_WARN)   a.add("GAS_WARN");
-  if (r & R_RATE)       a.add("GAS_RISING_FAST");
-  if (r & R_TEMP_HI)    a.add("TEMP_HIGH");
-  if (r & R_TEMP_LO)    a.add("TEMP_LOW");
-  if (r & R_HUM_HI)     a.add("HUMIDITY_HIGH");
-  if (r & R_SHELF_CRIT) a.add("SHELF_CRIT");
-  if (r & R_SHELF_WARN) a.add("SHELF_WARN");
-  if (r & R_SENSOR)     a.add("DHT_ERROR");
+  if (r & R_GAS_CRIT)       a.add("GAS_CRIT");
+  if (r & R_GAS_WARN)       a.add("GAS_WARN");
+  if (r & R_GAS_JUMP_CRIT)  a.add("GAS_SPIKE_CRIT");
+  if (r & R_GAS_JUMP)       a.add("GAS_SPIKE");
+  if (r & R_RATE)           a.add("GAS_RISING_FAST");
+  if (r & R_TEMP_HI)        a.add("TEMP_HIGH");
+  if (r & R_TEMP_LO)        a.add("TEMP_LOW");
+  if (r & R_HUM_HI)         a.add("HUMIDITY_HIGH");
+  if (r & R_HUM_RISE_CRIT)  a.add("HUMIDITY_SPIKE_CRIT");
+  if (r & R_HUM_RISE)       a.add("HUMIDITY_SPIKE");
+  if (r & R_SHELF_CRIT)     a.add("SHELF_CRIT");
+  if (r & R_SHELF_WARN)     a.add("SHELF_WARN");
+  if (r & R_SENSOR)         a.add("DHT_ERROR");
 }
 
 void refreshStatusJson() {
@@ -1791,6 +1990,7 @@ void refreshStatusJson() {
   char msg[16], msg2[20], dur[14];
   getActiveMessages(msg, sizeof(msg), msg2, sizeof(msg2));
   fmtDuration(remainingH, dur, sizeof(dur));
+  bool notifyNow = notifyPending;
 
   JsonDocument d;
   d["type"] = "status";
@@ -1832,6 +2032,8 @@ void refreshStatusJson() {
   s["rs_base"] = rnd(rsCleanAir, 2);
   s["ratio"] = rnd(lastRatio, 3);
   s["drop_per_min"] = rnd(ratioDropPerMin, 4);
+  s["gas_jump"] = rnd(gasJumpFrac, 3);
+  s["hum_rise"] = rnd(humRise, 1);
   s["nh3_ppm"] = rnd(lastNh3, 1);
   s["warmup_s"] = warmupRemainingS();
   s["gas_confidence"] = rnd(gasConfidence, 2);
@@ -1881,7 +2083,9 @@ void refreshStatusJson() {
   a["text"] = msg;
   a["sub"] = msg2;
   a["muted"] = alarmMuted;
-  addReasons(a["reasons"].to<JsonArray>(), currentReasons);
+  a["episode"] = alertEpisodeId;      // same id for the whole incident
+  a["notify"] = notifyNow;            // true in exactly ONE message per incident / escalation
+  addReasons(a["reasons"].to<JsonArray>(), currentAlert == ALERT_NONE ? 0 : currentReasons);
 
   JsonObject c = d["control"].to<JsonObject>();
   c["last_src"] = SRC_NAMES[lastCtrlSrc];
@@ -1904,6 +2108,7 @@ void refreshStatusJson() {
   serializeJson(d, tmp);
   xSemaphoreTake(jsonMutex, portMAX_DELAY);
   statusJson = tmp;
+  statusHasNotify = notifyNow;
   xSemaphoreGive(jsonMutex);
 }
 
@@ -1940,14 +2145,39 @@ String buildConfigJson() {
   String s; serializeJson(d, s); return s;
 }
 
+// Local (phone-on-AP) broadcast: notify:true is delivered once per incident level only
+void broadcastLocal(const String& snap) {
+  if (wsServer.connectedClients() == 0) return;
+  String out = snap;
+  if (out.indexOf("\"notify\":true") >= 0) {
+    uint32_t key = alertEpisodeId * 4u + (uint32_t)episodeMaxLevel;
+    if (key == localNotifiedKey) out.replace("\"notify\":true", "\"notify\":false");
+    else localNotifiedKey = key;
+  }
+  wsServer.broadcastTXT(out.c_str(), out.length());
+}
+
+// Push current status to the cloud WebSocket; clears the one-shot notify flag once queued
+void cloudSendStatus() {
+  if (!wsCloudConnected) return;
+  String snap;
+  bool nf;
+  xSemaphoreTake(jsonMutex, portMAX_DELAY);
+  snap = statusJson;
+  nf = statusHasNotify;
+  xSemaphoreGive(jsonMutex);
+  queueCloudSend(snap);
+  if (nf) notifyPending = false;
+}
+
 void publishNow() {
   refreshStatusJson();
   String snap;
   xSemaphoreTake(jsonMutex, portMAX_DELAY);
   snap = statusJson;
   xSemaphoreGive(jsonMutex);
-  if (wsServer.connectedClients() > 0) wsServer.broadcastTXT(snap.c_str(), snap.length());
-  if (wsCloudConnected) queueCloudSend(snap);
+  broadcastLocal(snap);
+  cloudSendStatus();
 }
 
 // ======================================================================
@@ -1979,6 +2209,7 @@ void wsServerEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     xSemaphoreTake(jsonMutex, portMAX_DELAY);
     snap = statusJson;
     xSemaphoreGive(jsonMutex);
+    snap.replace("\"notify\":true", "\"notify\":false");   // a fresh connection must not re-notify
     wsServer.sendTXT(num, snap.c_str(), snap.length());
     String pj = buildProfilesJson();
     wsServer.sendTXT(num, pj.c_str(), pj.length());
@@ -2021,16 +2252,22 @@ void handleCloudMessage(const String& msg) {
   }
 }
 
+volatile unsigned long wsDiscMs = 0;
+
 void wsClientEvent(WStype_t type, uint8_t* payload, size_t length) {
   switch (type) {
     case WStype_CONNECTED:
       wsCloudConnected = true;
+      wsDiscMs = 0;
       backendState = 1;
-      pushNow = true;
+      pushNow = true;           // full status immediately after (re)connect
       break;
     case WStype_DISCONNECTED:
       wsCloudConnected = false;
-      backendState = 2;
+      if (wsDiscMs == 0) wsDiscMs = millis();
+      if (WiFi.status() != WL_CONNECTED || (millis() - wsDiscMs) > 12000UL) {
+        backendState = 2;
+      }
       break;
     case WStype_TEXT:
       if (length > 0 && length <= 4096) {
@@ -2079,7 +2316,7 @@ void startCloudWs() {
   else wsClient.begin(host.c_str(), port, wsPath.c_str());
   wsClient.onEvent(wsClientEvent);
   wsClient.setReconnectInterval(3000);
-  wsClient.enableHeartbeat(15000, 4000, 2);
+  wsClient.enableHeartbeat(25000, 12000, 3);
   cloudWsStarted = true;
 }
 
@@ -2090,7 +2327,7 @@ void netTask(void*) {
   unsigned long lastPost = 0;
 
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(25));
+    vTaskDelay(pdMS_TO_TICKS(10));
     if (reconnectCloudWs) {
       reconnectCloudWs = false;
       wsClient.disconnect();
@@ -2148,16 +2385,18 @@ void netTask(void*) {
     }
 
     String body;
+    bool bodyNotify;
     xSemaphoreTake(jsonMutex, portMAX_DELAY);
     body = statusJson;
+    bodyNotify = statusHasNotify;
     xSemaphoreGive(jsonMutex);
 
     HTTPClient http;
     bool https = ingestUrl.startsWith("https");
     bool began = https ? http.begin(secure, ingestUrl) : http.begin(plain, ingestUrl);
     if (!began) { backendState = 2; lastHttpCode = -1; continue; }
-    http.setConnectTimeout(4000);
-    http.setTimeout(7000);
+    http.setConnectTimeout(3000);
+    http.setTimeout(5000);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-Device-Key", key);
     http.addHeader("X-Device-Id", deviceId);
@@ -2165,6 +2404,7 @@ void netTask(void*) {
     lastHttpCode = code;
     if (code >= 200 && code < 300) {
       backendState = 1;
+      if (bodyNotify) notifyPending = false;     // delivered: stop re-sending notify:true
       String resp = http.getString();
       resp.trim();
       appOnlineBackend = (resp.indexOf("\"app_online\":true") >= 0);
@@ -2174,7 +2414,9 @@ void netTask(void*) {
     } else {
       backendState = 2;
       appOnlineBackend = false;
-      bufferOfflineSample(body);
+      String buffered = body;
+      buffered.replace("\"notify\":true", "\"notify\":false");
+      bufferOfflineSample(buffered);
     }
     http.end();
 
@@ -2229,6 +2471,7 @@ void initNetwork() {
     xSemaphoreTake(jsonMutex, portMAX_DELAY);
     snap = statusJson;
     xSemaphoreGive(jsonMutex);
+    snap.replace("\"notify\":true", "\"notify\":false");
     sendJson(200, snap);
   });
   server.on("/api/profiles", HTTP_GET, []() { sendJson(200, buildProfilesJson()); });
@@ -2264,6 +2507,7 @@ void queueSerialTelemetry() {
   if (!SERIAL_TELEMETRY) return;
   if (serialPos < serialOut.length()) return;   // previous line still draining -> skip
   serialOut = statusJson;
+  serialOut.replace("\"notify\":true", "\"notify\":false");
   serialOut += '\n';
   serialPos = 0;
 }
@@ -2367,7 +2611,7 @@ void onActShort() {
   } else {
     alarmMuted = !alarmMuted;
     if (alarmMuted) muteSinceMs = millis();
-    autoMuteDone = true;   // user decided: don't let the 5s auto-mute override it
+    autoMuteDone = true;   // user decided: don't let the auto-mute override it
   }
   publishNow();
   renderUI();
@@ -2476,8 +2720,8 @@ void setup() {
   pinMode(LED_YEL_PIN, OUTPUT);
   pinMode(LED_GRN_PIN, OUTPUT);
   pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(LED_RED_PIN, LOW); digitalWrite(LED_YEL_PIN, LOW);
-  digitalWrite(LED_GRN_PIN, LOW); digitalWrite(BUZZER_PIN, LOW);
+  ledWrite(LED_RED_PIN, false); ledWrite(LED_YEL_PIN, false);
+  ledWrite(LED_GRN_PIN, false); buzWrite(false);
 
   // Button sampler task: start early so presses during boot are not lost
   btnQueue = xQueueCreate(16, sizeof(BtnMsg));
@@ -2504,12 +2748,11 @@ void setup() {
   u8g2.setFontMode(1);
   climateSensor->begin();
 
-  // Short logo splash (non-blocking feel, <= 450ms in setup + 1200ms in loop)
-  digitalWrite(LED_GRN_PIN, HIGH);
-  digitalWrite(BUZZER_PIN, HIGH); delay(60); digitalWrite(BUZZER_PIN, LOW);
+  // Logo + LED/buzzer self test (RED -> YELLOW -> GREEN -> beep) = quick wiring check
   u8g2.clearBuffer();
   drawLogoScreen();
   u8g2.sendBuffer();
+  ledSelfTest();
 
   // Immediate first sensor read at boot
   float t0, h0;
@@ -2517,6 +2760,8 @@ void setup() {
     lastTemp = t0; lastHum = h0; lastDhtOkMs = millis();
     lastDewPt = calcDewPoint(t0, h0);
     maxTempSession = t0; maxHumSession = h0;
+    dhtTBuf[0] = t0; dhtHBuf[0] = h0; dhtIdx = 1; dhtFill = 1;
+    pushHumSample(h0);
   }
   lastVout = readAdcVolts() * ADC_DIVIDER_RATIO;
   lastRs = smoothRs(correctedRs(lastVout));
@@ -2524,8 +2769,7 @@ void setup() {
   bootFirstRatio = lastRatio;
 
   initNetwork();
-  delay(450);
-  digitalWrite(LED_GRN_PIN, LOW);
+  delay(200);
 
   resetSessionPeaks();
   markActivity();
@@ -2534,6 +2778,9 @@ void setup() {
   showLogoSplash(1200);
   refreshStatusJson();
   renderUI();
+
+  // LED / buzzer driver task (10 ms) - independent of everything that can block loop()
+  xTaskCreatePinnedToCore(outputTask, "out", 3072, nullptr, 3, nullptr, 1);
 
   // Drop any presses that happened while booting (bounce / held button at power-on)
   xQueueReset(btnQueue);
@@ -2593,10 +2840,18 @@ void loop() {
     lastDhtMs = now;
     float t, h;
     if (climateSensor->read(t, h)) {
-      lastHum = h; lastTemp = t; lastDhtOkMs = now;
-      lastDewPt = calcDewPoint(t, h);
-      if (t > maxTempSession) maxTempSession = t;
-      if (h > maxHumSession) maxHumSession = h;
+      // median-of-3 removes single-sample DHT glitches (false alerts) without adding much delay
+      dhtTBuf[dhtIdx] = t; dhtHBuf[dhtIdx] = h;
+      dhtIdx = (dhtIdx + 1) % 3;
+      if (dhtFill < 3) dhtFill++;
+      float ft = (dhtFill >= 3) ? med3(dhtTBuf[0], dhtTBuf[1], dhtTBuf[2]) : t;
+      float fh = (dhtFill >= 3) ? med3(dhtHBuf[0], dhtHBuf[1], dhtHBuf[2]) : h;
+      lastHum = fh; lastTemp = ft; lastDhtOkMs = now;
+      lastDewPt = calcDewPoint(ft, fh);
+      if (ft > maxTempSession) maxTempSession = ft;
+      if (fh > maxHumSession) maxHumSession = fh;
+      pushHumSample(fh);
+      updateHumRise();
     }
     handleButtonEvents();   // DHT read blocks ~25ms: serve any queued press right after
   }
@@ -2621,6 +2876,8 @@ void loop() {
     lastRatio = lastRs / rsCleanAir;
     float r0  = rsCleanAir / CLEAN_AIR_FACTOR;
     lastNh3   = constrain(NH3_A * powf(lastRs / r0, NH3_B), 0.0f, 999.0f);
+    updateGasSlow();
+    if (!validDht()) humRise = 0.0f;
 
     if (!isProvisional() && lastRatio < minRatioSession) minRatioSession = lastRatio;
 
@@ -2661,22 +2918,27 @@ void loop() {
 
     refreshStatusJson();
     eventTag = "tick";
+
     if (wsServer.connectedClients() > 0 && (halfSecCounter % 2 == 0 || pushNow)) {
-      wsServer.broadcastTXT(statusJson.c_str(), statusJson.length());
+      broadcastLocal(statusJson);
     }
-    if (wsCloudConnected && ((halfSecCounter % (cfg.postIntervalS * 2) == 0) || pushNow)) {
-      pushNow = false;
-      queueCloudSend(statusJson);
+    if (wsCloudConnected) {
+      // real-time cloud feed: every 1 s during an alert, otherwise every postIntervalS
+      uint32_t every = (currentAlert != ALERT_NONE) ? 2u : (uint32_t)cfg.postIntervalS * 2u;
+      if (every < 2u) every = 2u;
+      if ((halfSecCounter % every == 0) || pushNow) {
+        pushNow = false;
+        cloudSendStatus();
+      }
     }
     if (halfSecCounter % 10 == 0) queueSerialTelemetry();   // every 5 s, drained non-blocking
     handleButtonEvents();
   }
 
-  // ---- outputs + display ----
+  // ---- display (LED/buzzer are handled by outputTask) ----
   handleButtonEvents();
-  updateOutputs();
   static unsigned long lastUiMs = 0;
-  uint32_t uiEvery = (currentAlert != ALERT_NONE || toastActive) ? 100 : 250;
+  uint32_t uiEvery = (currentAlert != ALERT_NONE || toastActive) ? 200 : 250;
   if (now - lastUiMs >= uiEvery) { lastUiMs = now; renderUI(); }
   delay(1);
 }

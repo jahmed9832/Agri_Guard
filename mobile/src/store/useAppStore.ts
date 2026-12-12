@@ -12,7 +12,7 @@ import {
 } from '../types/protocol';
 
 const DEFAULT_API_URL = process.env.EXPO_PUBLIC_API_URL || 'https://agriguard-api-g7aq.onrender.com';
-export const DEFAULT_DEVICE_ID = 'CC-20FB3F';
+export const DEFAULT_DEVICE_ID = 'CC-5253F8';
 
 export const DEFAULT_DEVICE: DeviceSummary = {
   id: DEFAULT_DEVICE_ID,
@@ -146,10 +146,13 @@ export const useAppStore = create<AppState>()(
             ratio: typeof rawRatio === 'number' && Number.isFinite(rawRatio) ? rawRatio : 1.0,
           };
           const nextHist = [...prevHist.slice(-59), point];
+          const telLevel = data.alert?.level ?? 0;
+          const nextModal = telLevel < 2 && s.criticalModal?.deviceId === deviceId ? null : s.criticalModal;
           return {
             telemetryByDevice: { ...s.telemetryByDevice, [deviceId]: data },
             lastSeenByDevice: { ...s.lastSeenByDevice, [deviceId]: Date.now() },
             historyByDevice: { ...s.historyByDevice, [deviceId]: nextHist },
+            criticalModal: nextModal,
           };
         });
       },
@@ -208,10 +211,15 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'agriguard-storage',
-      version: 2,
+      version: 3,
       migrate: (persisted: any, version: number) => {
         if (version < 2 && persisted && typeof persisted.apiUrl === 'string' && persisted.apiUrl.includes('192.168.0.190')) {
           persisted.apiUrl = DEFAULT_API_URL;
+        }
+        if (version < 3 && persisted && Array.isArray(persisted.devices)) {
+          persisted.devices = persisted.devices.map((d: any) =>
+            d?.id === 'CC-20FB3F' ? { ...d, id: DEFAULT_DEVICE_ID } : d
+          );
         }
         return persisted;
       },
