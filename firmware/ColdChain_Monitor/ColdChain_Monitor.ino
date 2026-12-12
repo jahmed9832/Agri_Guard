@@ -158,8 +158,8 @@ constexpr int   HUM_HIST_MIN    = 6;       // need >= 6 samples before judging
 // --- Button timing ---
 constexpr uint8_t       BTN_SAMPLE_MS      = 2;     // button task sample period
 constexpr uint8_t       BTN_STABLE_SAMPLES = 5;     // 5 x 2ms = 10ms press debounce
-constexpr uint8_t       BTN_RELEASE_SAMPLES = 20;   // 20 x 2ms = 40ms release debounce
-constexpr unsigned long LONG_PRESS_MS      = 650;
+constexpr uint8_t       BTN_RELEASE_SAMPLES = 12;   // 12 x 2ms = 24ms release debounce
+constexpr unsigned long LONG_PRESS_MS      = 550;
 
 // ======================================================================
 //  SENSOR DRIVER ABSTRACTION (swap DHT11 -> DHT22 / SHT31 cleanly)
@@ -352,6 +352,7 @@ unsigned long muteSinceMs = 0;
 bool autoMuteDone = false;
 float rsCalibratedRef = 120.0f;
 unsigned long alertStartedMs = 0;
+unsigned long alertAckUntilMs = 0;
 uint8_t escCnt = 0, clearCnt = 0;
 const char* eventTag = "boot";
 
@@ -970,9 +971,30 @@ void syncEffectiveAlert(AlertLevel newLocal) {
   }
 }
 
+void acknowledgeAndClearAlert(CmdSrc src) {
+  clearAlertState();
+  activeAlertReasons = 0;
+  alarmMuted = false;
+  autoMuteDone = false;
+  alertDismissed = false;
+  alertStartedMs = 0;
+  alertAckUntilMs = millis() + 15000UL;
+  uiPage = 0;
+  bootStage = STAGE_RUNNING;
+  lastCtrlSrc = src;
+  eventTag = "alert_ack";
+  pushNow = true;
+  showToast("ALERT CLEARED", "Back to normal", 1200);
+}
+
 void updateAlertState() {
   currentReasons = computeReasons();
   AlertLevel raw = levelFromReasons(currentReasons);
+  if (alertAckUntilMs > 0 && !deadlineReached(alertAckUntilMs)) {
+    raw = ALERT_NONE;
+  } else {
+    alertAckUntilMs = 0;
+  }
   AlertLevel nextLocal = localAlert;
   if (raw > localAlert) {
     clearCnt = 0;
@@ -1720,6 +1742,10 @@ bool execCommand(JsonObject o, CmdSrc src, String& err) {
     return true;
   }
   if (!strcmp(cmd, "get_profiles")) { profilesRequested = true; return true; }
+  if (!strcmp(cmd, "ack_alert") || !strcmp(cmd, "dismiss_alert")) {
+    acknowledgeAndClearAlert(src);
+    return true;
+  }
   if (!strcmp(cmd, "mute")) {
     bool v = o["value"] | true;
     alarmMuted = v;
@@ -2560,12 +2586,12 @@ void onNavShort() {
     renderUI();
     return;
   }
-  if (currentAlert != ALERT_NONE && !alertDismissed) {
-    alertDismissed = true;
-    uiPage = 0;
-  } else {
-    uiPage = (uiPage + 1) % TOTAL_PAGES;
+  if (currentAlert != ALERT_NONE) {
+    acknowledgeAndClearAlert(SRC_MANUAL);
+    renderUI();
+    return;
   }
+  uiPage = (uiPage + 1) % TOTAL_PAGES;
   lastCtrlSrc = SRC_MANUAL;
   renderUI();
 }

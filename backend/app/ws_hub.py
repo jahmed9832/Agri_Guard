@@ -17,9 +17,13 @@ class WsHub:
         async with self._lock:
             self.device_sockets[device_id] = ws
 
-    async def unregister_device(self, device_id: str) -> None:
+    async def unregister_device(self, device_id: str, ws: WebSocket | None = None) -> bool:
         async with self._lock:
+            cur = self.device_sockets.get(device_id)
+            if ws is not None and cur is not ws:
+                return False
             self.device_sockets.pop(device_id, None)
+            return True
 
     async def register_app(self, ws: WebSocket, device_ids: set[str] | None = None) -> None:
         async with self._lock:

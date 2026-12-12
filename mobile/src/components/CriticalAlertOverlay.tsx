@@ -28,6 +28,17 @@ export function CriticalAlertOverlay() {
     setCriticalModal(null);
   };
 
+  const handleAck = async () => {
+    try {
+      if (localMode) {
+        await api.localSendCmd(localIp, deviceKey, { cmd: 'ack_alert' });
+      } else {
+        await api.sendCommand(modal.deviceId, 'ack_alert', {});
+      }
+    } catch {}
+    setCriticalModal(null);
+  };
+
   return (
     <Modal visible transparent animationType="fade">
       <View style={styles.backdrop}>
@@ -43,7 +54,7 @@ export function CriticalAlertOverlay() {
               <VolumeX size={20} color={Brand.critical} />
               <Text style={styles.btnMuteTxt}>{t('detail.mute')}</Text>
             </Pressable>
-            <Pressable style={styles.btnClose} onPress={() => setCriticalModal(null)}>
+            <Pressable style={styles.btnClose} onPress={handleAck}>
               <Text style={styles.btnCloseTxt}>{t('detail.ack')}</Text>
             </Pressable>
           </View>

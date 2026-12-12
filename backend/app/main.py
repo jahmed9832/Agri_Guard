@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -65,7 +66,7 @@ def root():
 
 
 @app.get("/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok", "model": predictor.model_name, "synthetic": predictor.synthetic}
 
 
@@ -106,6 +107,33 @@ def model_reload(model_spec: str | None = None, user: User = Depends(get_current
     return {"ok": ok, **predictor.info()}
 
 
+def _auth_device_sync(dev_id: str, hdr_key: str | None) -> bool:
+    with SessionLocal() as db:
+        try:
+            authenticate_device(db, dev_id, hdr_key)
+            return True
+        except Exception:
+            return False
+
+
+def _ack_cmd_sync(cmd_id: str, ok: bool, err: str | None) -> None:
+    with SessionLocal() as db:
+        cmd = db.get(Command, cmd_id)
+        if cmd:
+            cmd.state = "acked" if ok else "failed"
+            cmd.acked_at = datetime.now(timezone.utc)
+            cmd.error = err
+            db.commit()
+
+
+def _set_device_offline_sync(dev_id: str) -> None:
+    with SessionLocal() as db:
+        dev = db.get(Device, dev_id)
+        if dev:
+            dev.online = False
+            db.commit()
+
+
 @app.websocket("/ws/device")
 async def ws_device(
     ws: WebSocket,
@@ -113,12 +141,9 @@ async def ws_device(
     key: str | None = Query(default=None),
 ):
     hdr_key = ws.headers.get("x-device-key") or key
-    with SessionLocal() as db:
-        try:
-            authenticate_device(db, id, hdr_key)
-        except Exception:
-            await ws.close(code=4001)
-            return
+    if not await asyncio.to_thread(_auth_device_sync, id, hdr_key):
+        await ws.close(code=4001)
+        return
 
     await ws.accept()
     await ws_hub.register_device(id, ws)
@@ -127,47 +152,42 @@ async def ws_device(
     try:
         while True:
             raw = await ws.receive_text()
-            data = json.loads(raw)
-            msg_type = data.get("type", "status")
+            try:
+                data = json.loads(raw)
+                msg_type = data.get("type", "status")
 
-            if msg_type == "ack":
-                cmd_id = data.get("cmd_id")
-                if cmd_id:
+                if msg_type == "ack":
+                    cmd_id = data.get("cmd_id")
+                    if cmd_id:
+                        await asyncio.to_thread(_ack_cmd_sync, cmd_id, bool(data.get("ok", True)), data.get("error"))
+                        await ws_hub.broadcast_app(
+                            id,
+                            {
+                                "type": "command_update",
+                                "device_id": id,
+                                "cmd_id": cmd_id,
+                                "state": "acked" if data.get("ok", True) else "failed",
+                                "error": data.get("error"),
+                            },
+                        )
+                elif msg_type == "status":
+                    payload = TelemetryIn.model_validate(data)
                     with SessionLocal() as db:
-                        cmd = db.get(Command, cmd_id)
-                        if cmd:
-                            cmd.state = "acked" if data.get("ok", True) else "failed"
-                            cmd.acked_at = datetime.now(timezone.utc)
-                            cmd.error = data.get("error")
-                            db.commit()
-                    await ws_hub.broadcast_app(
-                        id,
-                        {
-                            "type": "command_update",
-                            "device_id": id,
-                            "cmd_id": cmd_id,
-                            "state": "acked" if data.get("ok", True) else "failed",
-                            "error": data.get("error"),
-                        },
-                    )
-            elif msg_type == "status":
-                payload = TelemetryIn.model_validate(data)
-                with SessionLocal() as db:
-                    dev = db.get(Device, id)
-                    decision, queued = await ingest_telemetry(db, dev, payload)
-                await ws.send_text(decision.model_dump_json())
-                for c in queued:
-                    await ws.send_text(json.dumps(c))
+                        dev = db.get(Device, id)
+                        decision, queued = await ingest_telemetry(db, dev, payload)
+                    await ws.send_text(decision.model_dump_json())
+                    for c in queued:
+                        await ws.send_text(json.dumps(c))
+            except WebSocketDisconnect:
+                raise
+            except Exception as exc:
+                logging.getLogger("agriguard.ws").warning("ws_device msg error for %s: %s", id, exc)
     except WebSocketDisconnect:
         pass
     finally:
-        await ws_hub.unregister_device(id)
-        with SessionLocal() as db:
-            dev = db.get(Device, id)
-            if dev:
-                dev.online = False
-                db.commit()
-        await ws_hub.broadcast_app(id, {"type": "device_online", "device_id": id, "online": False})
+        if await ws_hub.unregister_device(id, ws):
+            await asyncio.to_thread(_set_device_offline_sync, id)
+            await ws_hub.broadcast_app(id, {"type": "device_online", "device_id": id, "online": False})
 
 
 @app.websocket("/ws/app")

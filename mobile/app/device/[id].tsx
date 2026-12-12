@@ -543,12 +543,26 @@ export default function DeviceDetailScreen() {
                   </Text>
                   <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
                     {!a.acked_at && (
-                      <Pressable style={[styles.btnOutline, { borderColor: Brand.green }]} onPress={() => api.ackAlert(a.id).then(() => api.listAlerts(deviceId).then(setAlerts))}>
+                      <Pressable
+                        style={[styles.btnOutline, { borderColor: Brand.green }]}
+                        onPress={async () => {
+                          await api.ackAlert(a.id).catch(() => {});
+                          await sendCmd('ack_alert', {});
+                          api.listAlerts(deviceId).then(setAlerts).catch(() => {});
+                        }}
+                      >
                         <Text style={{ color: Brand.green, fontWeight: '700' }}>{t('detail.ack')}</Text>
                       </Pressable>
                     )}
                     {!a.resolved_at && (
-                      <Pressable style={[styles.btnOutline, { borderColor: theme.textMuted }]} onPress={() => api.resolveAlert(a.id).then(() => api.listAlerts(deviceId).then(setAlerts))}>
+                      <Pressable
+                        style={[styles.btnOutline, { borderColor: theme.textMuted }]}
+                        onPress={async () => {
+                          await api.resolveAlert(a.id).catch(() => {});
+                          await sendCmd('ack_alert', {});
+                          api.listAlerts(deviceId).then(setAlerts).catch(() => {});
+                        }}
+                      >
                         <Text style={{ color: theme.textMuted, fontWeight: '700' }}>{t('detail.resolve')}</Text>
                       </Pressable>
                     )}
