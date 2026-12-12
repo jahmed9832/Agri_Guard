@@ -32,6 +32,7 @@ export default function HomeScreen() {
   const language = useAppStore((s) => s.language);
   const wsConnected = useAppStore((s) => s.wsConnected);
   const localMode = useAppStore((s) => s.localMode);
+  const setLocalMode = useAppStore((s) => s.setLocalMode);
   const localIp = useAppStore((s) => s.localIp);
   const deviceKey = useAppStore((s) => s.deviceKey);
   const devices = useAppStore((s) => s.devices);
@@ -144,6 +145,48 @@ export default function HomeScreen() {
   useEffect(() => {
     loadDevices();
   }, [token]);
+
+  // Auto-detect ESP32 hotspot (192.168.4.1) when Cloud WS is offline, and auto-return to Cloud when internet is back
+  useEffect(() => {
+    let active = true;
+    let localMisses = 0;
+    const probeLocal = async () => {
+      if (!active) return;
+      if (wsConnected && !localMode) return;
+      try {
+        const st = await api.localGetStatus(localIp || '192.168.4.1');
+        localMisses = 0;
+        if (!active || !st?.id) return;
+        const existing = useAppStore.getState().devices;
+        if (!existing.some((d) => d.id === st.id)) {
+          setDevices([
+            {
+              id: st.id,
+              name: st.name || 'AgriGuard',
+              fw: st.fw || '4.3.3',
+              online: true,
+              last_seen: new Date().toISOString(),
+              cfg_version: st.cfg_version ?? 1,
+              active_profile_idx: st.profile?.idx ?? 0,
+            },
+            ...existing,
+          ]);
+        }
+        ingestTelemetry(st.id, st);
+        if (!localMode) setLocalMode(true, localIp || '192.168.4.1');
+      } catch {
+        if (localMode && ++localMisses >= 2) {
+          api.healthz().then(() => { if (active) setLocalMode(false); }).catch(() => {});
+        }
+      }
+    };
+    probeLocal();
+    const id = setInterval(probeLocal, localMode ? 2500 : 6000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, [wsConnected, localMode, localIp]);
 
   const sortedDevices = [...devices].sort((a, b) => {
     const oa = (a.online || (lastSeenByDevice[a.id] && Date.now() - lastSeenByDevice[a.id] < 20000)) ? 1 : 0;

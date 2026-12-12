@@ -17,6 +17,8 @@ export default function ConnectDeviceScreen() {
 
   const setAuth = useAppStore((s) => s.setAuth);
   const setDevices = useAppStore((s) => s.setDevices);
+  const setLocalMode = useAppStore((s) => s.setLocalMode);
+  const ingestTelemetry = useAppStore((s) => s.ingestTelemetry);
   const apiUrl = useAppStore((s) => s.apiUrl);
   const deviceKey = useAppStore((s) => s.deviceKey);
 
@@ -36,6 +38,27 @@ export default function ConnectDeviceScreen() {
     }
   };
 
+  const upsertLocalDevice = (st: any) => {
+    const realId = st?.id || deviceId.trim() || DEFAULT_DEVICE_ID;
+    const realName = st?.name || deviceName.trim() || 'AgriGuard';
+    const existing = useAppStore.getState().devices;
+    const next = [
+      {
+        id: realId,
+        name: realName,
+        fw: st?.fw || '4.3.3',
+        online: true,
+        last_seen: new Date().toISOString(),
+        cfg_version: st?.cfg_version ?? 1,
+        active_profile_idx: st?.profile?.idx ?? 0,
+      },
+      ...existing.filter((d) => d.id !== realId),
+    ];
+    setDevices(next);
+    ingestTelemetry(realId, st);
+    return realId;
+  };
+
   const handleClaim = async () => {
     if (busy || !deviceId.trim()) return;
     setBusy(true);
@@ -44,9 +67,26 @@ export default function ConnectDeviceScreen() {
       await api.claimDevice(deviceId.trim(), deviceName.trim() || undefined);
       const list = await api.listDevices();
       setDevices(list);
+      setLocalMode(false);
       router.replace('/(tabs)');
-    } catch (e: any) {
-      Alert.alert('Connect Error', e?.message || 'Failed to connect device');
+    } catch (cloudErr: any) {
+      // If phone is on ESP32 hotspot (no internet), pair directly with 192.168.4.1
+      try {
+        const st = await api.localGetStatus('192.168.4.1');
+        const realId = upsertLocalDevice(st);
+        setDeviceId(realId);
+        setLocalMode(true, '192.168.4.1');
+        Alert.alert(
+          'Connected Locally ✓',
+          `Paired with ${realId} at 192.168.4.1. Live sensor data is streaming now! Switch phone back to normal Wi-Fi / Mobile Data anytime for Cloud sync.`,
+          [{ text: 'OK', onPress: () => router.replace('/(tabs)') }]
+        );
+      } catch {
+        Alert.alert(
+          'Connect Error',
+          `${cloudErr?.message || 'Failed to connect'}\n\nIf you are on AgriGuard hotspot without internet, make sure ESP32 is powered on; otherwise switch phone to Wi-Fi / Mobile Data with internet.`
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -69,9 +109,14 @@ export default function ConnectDeviceScreen() {
         deviceKey
       );
       if (via === 'local') {
+        const st = await api.localGetStatus('192.168.4.1').catch(() => null);
+        if (st?.id) {
+          const realId = upsertLocalDevice(st);
+          setDeviceId(realId);
+        }
         Alert.alert(
           'Wi-Fi Saved ✓',
-          `ESP32 is connecting to "${wifiSsid.trim()}" and syncing with Cloud backend. You can now switch your phone back to normal Wi-Fi or mobile data.`
+          `ESP32 is connecting to "${wifiSsid.trim()}" and syncing with Cloud backend.\n\nNext: Switch your phone back to your normal Wi-Fi / Mobile Data, or tap "Connect Device" below to view locally right now.`
         );
       } else {
         Alert.alert(
