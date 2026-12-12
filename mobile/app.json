@@ -14,6 +14,13 @@
     "android": {
       "package": "com.agriguard.app",
       "softwareKeyboardLayoutMode": "resize",
+      "usesCleartextTraffic": true,
+      "permissions": [
+        "CAMERA",
+        "ACCESS_WIFI_STATE",
+        "ACCESS_NETWORK_STATE",
+        "INTERNET"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/images/android-icon-foreground.png"
@@ -26,7 +33,14 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      "./plugins/withCleartextTraffic",
       "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow AgriGuard to scan device QR codes."
+        }
+      ],
       [
         "expo-splash-screen",
         {

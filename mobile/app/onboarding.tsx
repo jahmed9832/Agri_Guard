@@ -37,7 +37,7 @@ export default function ConnectDeviceScreen() {
   };
 
   const handleClaim = async () => {
-    if (!deviceId.trim()) return;
+    if (busy || !deviceId.trim()) return;
     setBusy(true);
     try {
       await ensureSession();
@@ -46,19 +46,20 @@ export default function ConnectDeviceScreen() {
       setDevices(list);
       router.replace('/(tabs)');
     } catch (e: any) {
-      Alert.alert('Connect Error', e.message);
+      Alert.alert('Connect Error', e?.message || 'Failed to connect device');
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   const handleSendLocalWifi = async () => {
+    if (busy) return;
     if (!wifiSsid.trim()) {
-      Alert.alert('Wi-Fi SSID প্রয়োজন', 'অনুগ্রহ করে আপনার Wi-Fi-এর নাম (SSID) লিখুন।');
+      Alert.alert('Wi-Fi SSID Required', 'Please enter your Wi-Fi network name (SSID).');
       return;
     }
     setBusy(true);
     try {
-      await ensureSession().catch(() => {});
       const via = await api.sendWifiToDevice(
         deviceId.trim() || DEFAULT_DEVICE_ID,
         wifiSsid.trim(),
@@ -69,22 +70,23 @@ export default function ConnectDeviceScreen() {
       );
       if (via === 'local') {
         Alert.alert(
-          'Wi-Fi সেভ হয়েছে ✓',
-          `ESP32 সরাসরি "${wifiSsid.trim()}"-এ কানেক্ট হচ্ছে এবং Render ব্যাকএন্ডে রিয়েল-টাইম ডেটা পাঠাবে। এখন আপনার ফোন সাধারণ Wi-Fi বা মোবাইল ডেটায় ফিরিয়ে আনতে পারেন।`
+          'Wi-Fi Saved ✓',
+          `ESP32 is connecting to "${wifiSsid.trim()}" and syncing with Cloud backend. You can now switch your phone back to normal Wi-Fi or mobile data.`
         );
       } else {
         Alert.alert(
-          'Cloud-এ পাঠানো হয়েছে ✓',
-          `ESP32 (${deviceId.trim() || DEFAULT_DEVICE_ID}) অনলাইন থাকলে সাথে সাথে "${wifiSsid.trim()}"-এ সুইচ করবে। ডিভাইসটি অফলাইন থাকলে ফোনের Wi-Fi আগে "AgriGuard-XXXX" (pass: agriguard123) হটস্পটে কানেক্ট করে আবার চাপুন।`
+          'Sent via Cloud ✓',
+          `Command sent to "${deviceId.trim() || DEFAULT_DEVICE_ID}" to switch to "${wifiSsid.trim()}".`
         );
       }
     } catch (e: any) {
       Alert.alert(
-        'Connect ব্যর্থ',
-        `${e.message}\n\nটিপস: ESP32-এ প্রথমবার Wi-Fi সেট করতে ফোনের Wi-Fi আগে "AgriGuard-XXXX" (পাসওয়ার্ড: agriguard123) হটস্পটে কানেক্ট করে এখানে Connect চাপুন।`
+        'Send Failed',
+        `${e?.message || 'Could not reach ESP32'}\n\nTip: Connect phone Wi-Fi to "AgriGuard-XXXX" (password: agriguard123) and turn off mobile data before tapping Send.`
       );
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   const inputStyle = [styles.input, { backgroundColor: theme.cardAlt, color: theme.text, borderColor: theme.border }];

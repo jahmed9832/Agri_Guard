@@ -23,7 +23,8 @@ export function ShelfRing({
   const stroke = 10;
   const radius = (size - stroke) / 2;
   const circ = 2 * Math.PI * radius;
-  const pctLeft = Math.max(0, Math.min(100, 100 - consumedPct));
+  const safePct = typeof consumedPct === 'number' && Number.isFinite(consumedPct) ? consumedPct : 0;
+  const pctLeft = Math.max(0, Math.min(100, 100 - safePct));
   const offset = circ * (1 - pctLeft / 100);
   const color = level === 2 ? Brand.critical : level === 1 ? Brand.watch : Brand.fresh;
 

@@ -18,7 +18,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, retryAuth = tru
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
   try {
     const res = await fetch(`${apiUrl}${path}`, { ...init, headers, signal: controller.signal });
     if (res.status === 401 && retryAuth && !path.includes('/auth/')) {
@@ -153,7 +153,7 @@ export const api = {
   // Local-direct mode (ESP32 AP 192.168.4.1 or LAN IP)
   localSendCmd: async (ip: string, key: string, cmdObj: Record<string, any>) => {
     const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 4000);
+    const tid = setTimeout(() => controller.abort(), 3500);
     try {
       const res = await fetch(`http://${ip}/api/cmd`, {
         method: 'POST',
@@ -161,8 +161,13 @@ export const api = {
         body: JSON.stringify(cmdObj),
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`Local HTTP ${res.status}`);
-      return res.json();
+      const text = await res.text().catch(() => '');
+      if (!res.ok) throw new Error(text || `Local HTTP ${res.status}`);
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { ok: true };
+      }
     } finally {
       clearTimeout(tid);
     }
@@ -179,14 +184,30 @@ export const api = {
   ): Promise<'local' | 'cloud'> => {
     const cleanSsid = ssid.trim();
     if (!cleanSsid) throw new Error('Wi-Fi SSID দিন');
+    const targets = localIp && localIp !== '192.168.4.1' ? ['192.168.4.1', localIp] : ['192.168.4.1'];
+    let lastLocalErr: any = null;
+    for (const ip of targets) {
+      try {
+        // Send backend URL first, then Wi-Fi credentials so AP stays responsive
+        await api.localSendCmd(ip, key, { cmd: 'set_backend', url: backendUrl, interval: 2 }).catch(() => {});
+        await api.localSendCmd(ip, key, { cmd: 'set_wifi', ssid: cleanSsid, pass });
+        return 'local';
+      } catch (err) {
+        lastLocalErr = err;
+      }
+    }
     try {
-      await api.localSendCmd(localIp, key, { cmd: 'set_wifi', ssid: cleanSsid, pass });
-      await api.localSendCmd(localIp, key, { cmd: 'set_backend', url: backendUrl, interval: 2 }).catch(() => {});
-      return 'local';
-    } catch {
-      await api.sendCommand(deviceId, 'set_wifi', { ssid: cleanSsid, pass });
+      const { token, setAuth } = useAppStore.getState();
+      if (!token) {
+        const guest = await api.guestSession();
+        await setAuth(guest.access_token, guest.user_id, guest.name);
+      }
       await api.sendCommand(deviceId, 'set_backend', { url: backendUrl, interval: 2 }).catch(() => {});
+      await api.sendCommand(deviceId, 'set_wifi', { ssid: cleanSsid, pass });
       return 'cloud';
+    } catch {
+      const reason = lastLocalErr?.message || 'ESP32 AP (192.168.4.1) unreachable';
+      throw new Error(`${reason}. Make sure phone is connected to AgriGuard-XXXX hotspot (pass: agriguard123) and mobile data is off.`);
     }
   },
 };

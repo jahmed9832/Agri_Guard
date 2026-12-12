@@ -46,12 +46,17 @@ export default function HomeScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [cmdBanner, setCmdBanner] = useState<string | null>(null);
   const [nowStr, setNowStr] = useState(() => new Date().toLocaleString());
+  const cmdBusyRef = React.useRef(false);
+  const bannerTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const ingestTelemetry = useAppStore((s) => s.ingestTelemetry);
   const ingestDecision = useAppStore((s) => s.ingestDecision);
 
   useEffect(() => {
     const tmr = setInterval(() => setNowStr(new Date().toLocaleString()), 10000);
-    return () => clearInterval(tmr);
+    return () => {
+      clearInterval(tmr);
+      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    };
   }, []);
 
   const loadDevices = async () => {
@@ -189,7 +194,9 @@ export default function HomeScreen() {
   const hwOnline = Boolean(primary?.online || (pSecAgo !== null && pSecAgo < 20));
 
   const quickCmd = async (cmd: string, payload: Record<string, any> = {}, label?: string) => {
-    if (!primary) return;
+    if (!primary || cmdBusyRef.current) return;
+    cmdBusyRef.current = true;
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
     setCmdBanner(`Sending ${label || cmd}...`);
     try {
       if (localMode) {
@@ -213,10 +220,12 @@ export default function HomeScreen() {
           setCmdBanner(`⏳ ${label || cmd} queued (waiting for ESP32 Wi-Fi)`);
         }
       }
-      setTimeout(() => setCmdBanner(null), 3500);
+      bannerTimerRef.current = setTimeout(() => setCmdBanner(null), 3500);
     } catch (e: any) {
       setCmdBanner(null);
-      Alert.alert('Command Error', e.message);
+      Alert.alert('Command Error', e?.message || 'Command failed');
+    } finally {
+      cmdBusyRef.current = false;
     }
   };
 

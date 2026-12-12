@@ -132,14 +132,18 @@ export const useAppStore = create<AppState>()(
           return { devices: next.length > 0 ? next : [DEFAULT_DEVICE] };
         }),
 
-      ingestTelemetry: (deviceId, data) =>
+      ingestTelemetry: (deviceId, data) => {
+        if (!deviceId || !data) return;
         set((s) => {
           const prevHist = s.historyByDevice[deviceId] || [];
+          const rawTemp = data.sensors?.temp_c;
+          const rawHum = data.sensors?.hum_pct;
+          const rawRatio = data.sensors?.ratio;
           const point = {
             ts: Date.now(),
-            temp: data.sensors?.temp_c ?? null,
-            hum: data.sensors?.hum_pct ?? null,
-            ratio: data.sensors?.ratio ?? 1.0,
+            temp: typeof rawTemp === 'number' && Number.isFinite(rawTemp) ? rawTemp : null,
+            hum: typeof rawHum === 'number' && Number.isFinite(rawHum) ? rawHum : null,
+            ratio: typeof rawRatio === 'number' && Number.isFinite(rawRatio) ? rawRatio : 1.0,
           };
           const nextHist = [...prevHist.slice(-59), point];
           return {
@@ -147,7 +151,8 @@ export const useAppStore = create<AppState>()(
             lastSeenByDevice: { ...s.lastSeenByDevice, [deviceId]: Date.now() },
             historyByDevice: { ...s.historyByDevice, [deviceId]: nextHist },
           };
-        }),
+        });
+      },
 
       ingestDecision: (dec) =>
         set((s) => {
@@ -215,9 +220,6 @@ export const useAppStore = create<AppState>()(
         localIp: s.localIp,
         deviceKey: s.deviceKey,
         devices: s.devices,
-        telemetryByDevice: s.telemetryByDevice,
-        decisionByDevice: s.decisionByDevice,
-        lastSeenByDevice: s.lastSeenByDevice,
         userId: s.userId,
         userName: s.userName,
       }),
