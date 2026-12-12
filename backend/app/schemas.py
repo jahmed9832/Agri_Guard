@@ -66,6 +66,7 @@ class TelemetrySensorsIn(BaseModel):
     nh3_ppm: float = 0.0
     warmup_s: int = 0
     gas_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    gas_monitoring: bool = True
     vbat_v: float | None = None
     battery_pct: int | None = None
 

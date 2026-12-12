@@ -65,7 +65,7 @@ interface AppState {
   removeDevice: (deviceId: string) => void;
 
   ingestTelemetry: (deviceId: string, data: TelemetryData) => void;
-  ingestDecision: (dec: DecisionPayload) => void;
+  ingestDecision: (dec: DecisionPayload, allowPopup?: boolean) => void;
   setDeviceOnline: (deviceId: string, online: boolean) => void;
 
   upsertCommand: (cmd: CommandRecord) => void;
@@ -154,20 +154,23 @@ export const useAppStore = create<AppState>()(
         });
       },
 
-      ingestDecision: (dec) =>
+      ingestDecision: (dec, allowPopup = true) =>
         set((s) => {
           const dev = s.devices.find((d) => d.id === dec.device_id);
-          const nextModal =
-            dec.level === 2
-              ? {
-                  deviceId: dec.device_id,
-                  deviceName: dev?.name || dec.device_id,
-                  msg: dec.msg,
-                  msg2: dec.msg2,
-                  adviceEn: dec.advice_en,
-                  adviceBn: dec.advice_bn,
-                }
-              : s.criticalModal;
+          const prevLevel = s.decisionByDevice[dec.device_id]?.level ?? 0;
+          let nextModal = s.criticalModal;
+          if (dec.level === 2 && allowPopup && prevLevel < 2) {
+            nextModal = {
+              deviceId: dec.device_id,
+              deviceName: dev?.name || dec.device_id,
+              msg: dec.msg,
+              msg2: dec.msg2,
+              adviceEn: dec.advice_en,
+              adviceBn: dec.advice_bn,
+            };
+          } else if (dec.level < 2 && s.criticalModal?.deviceId === dec.device_id) {
+            nextModal = null;
+          }
           return {
             decisionByDevice: { ...s.decisionByDevice, [dec.device_id]: dec },
             criticalModal: nextModal,

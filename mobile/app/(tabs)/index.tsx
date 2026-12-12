@@ -134,7 +134,7 @@ export default function HomeScreen() {
             model: lat.decision.model,
             model_kind: 'gbdt+q10',
             synthetic: lat.decision.synthetic,
-          });
+          }, false);
         }
         })
       );

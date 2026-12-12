@@ -86,7 +86,8 @@ def compute_baseline_decision(
     mon = telemetry.monitoring or {}
     mon_state = str(mon.get("state", "active") or "active")
 
-    is_provisional = s.gas_confidence < 0.45
+    gas_active = bool(getattr(s, "gas_monitoring", True)) and (mon_state == "active") and (s.warmup_s == 0)
+    is_provisional = (not gas_active) or (s.gas_confidence < 0.45)
     ratio_span = max(p.ratio_warn - p.ratio_crit, 0.05)
     gas_frac = 0.0 if is_provisional else max(0.0, min(1.0, (p.ratio_warn - s.ratio) / ratio_span))
 
@@ -121,15 +122,13 @@ def compute_baseline_decision(
         )
 
     reasons: list[ReasonOut] = []
-    if not is_provisional:
+    if gas_active and not is_provisional:
         if s.ratio < p.ratio_crit:
             reasons.append(ReasonOut(code="GAS_CRIT", weight=0.95, detail=f"Gas ratio {s.ratio:.2f} < crit {p.ratio_crit:.2f}"))
         elif s.ratio < p.ratio_warn:
             reasons.append(ReasonOut(code="GAS_WARN", weight=0.65, detail=f"Gas ratio {s.ratio:.2f} < warn {p.ratio_warn:.2f}"))
         if s.drop_per_min > 0.12 and s.ratio < 0.92:
             reasons.append(ReasonOut(code="GAS_RISING_FAST", weight=0.55, detail=f"Drop {s.drop_per_min:.3f}/min"))
-    elif s.ratio < p.ratio_crit:
-        reasons.append(ReasonOut(code="GAS_CRIT", weight=0.85, detail=f"Provisional critical gas ratio {s.ratio:.2f}"))
 
     if s.temp_c is None or s.hum_pct is None:
         reasons.append(ReasonOut(code="DHT_ERROR", weight=0.60, detail="DHT sensor reading unavailable"))
@@ -171,7 +170,7 @@ def compute_baseline_decision(
 
     if "GAS_CRIT" in codes or "SHELF_CRIT" in codes or (gas_any and climate_bad):
         level = 2
-    elif codes - {"DOOR_OPEN_SPIKE"}:
+    elif codes - {"DOOR_OPEN_SPIKE", "SENSOR_ANOMALY"}:
         level = 1
     else:
         level = 0
