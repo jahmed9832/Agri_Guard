@@ -344,6 +344,7 @@ uint8_t menuSel = 0;
 AlertLevel localAlert = ALERT_NONE;
 AlertLevel currentAlert = ALERT_NONE;
 uint16_t currentReasons = 0;
+uint16_t activeAlertReasons = 0;
 CloudDecision cloudDec;
 bool alarmMuted = false;
 bool alertDismissed = false;
@@ -984,6 +985,8 @@ void updateAlertState() {
     escCnt = clearCnt = 0;
   }
   syncEffectiveAlert(nextLocal);
+  if (currentAlert == ALERT_NONE) activeAlertReasons = 0;
+  else if (currentReasons != 0)   activeAlertReasons = currentReasons;
 
   unsigned long nowMs = millis();
   if (currentAlert != ALERT_NONE) {
@@ -1053,7 +1056,7 @@ void getLocalMessages(char* msg, size_t n1, char* msg2, size_t n2) {
     else snprintf(msg2, n2, "Max ~%s", dur);
     return;
   }
-  uint16_t r = currentReasons;
+  uint16_t r = currentReasons ? currentReasons : activeAlertReasons;
   if (r & R_GAS_CRIT)            { strlcpy(msg, "SPOILING!", n1);      strlcpy(msg2, "Check cargo now", n2); }
   else if (r & R_GAS_JUMP_CRIT)  { strlcpy(msg, "GAS SPIKE!", n1);     strlcpy(msg2, "Ventilate & check", n2); }
   else if (r & R_HUM_RISE_CRIT)  { strlcpy(msg, "HUMID SPIKE!", n1);   strlcpy(msg2, "Add ventilation", n2); }
@@ -1358,7 +1361,7 @@ void drawPageDetail() {
 }
 
 void drawAlertIcon(int x, int y, bool inverted) {
-  uint16_t r = currentReasons;
+  uint16_t r = currentReasons ? currentReasons : activeAlertReasons;
   if (r & (R_TEMP_HI | R_TEMP_LO)) {
     u8g2.drawFrame(x + 4, y + 1, 5, 11);
     u8g2.drawDisc(x + 6, y + 13, 3);
@@ -2077,7 +2080,7 @@ void refreshStatusJson() {
   a["muted"] = alarmMuted;
   a["episode"] = alertEpisodeId;      // same id for the whole incident
   a["notify"] = notifyNow;            // true in exactly ONE message per incident / escalation
-  addReasons(a["reasons"].to<JsonArray>(), currentAlert == ALERT_NONE ? 0 : currentReasons);
+  addReasons(a["reasons"].to<JsonArray>(), currentAlert == ALERT_NONE ? 0 : (currentReasons ? currentReasons : activeAlertReasons));
 
   JsonObject c = d["control"].to<JsonObject>();
   c["last_src"] = SRC_NAMES[lastCtrlSrc];
