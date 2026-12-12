@@ -1,6 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
 import { useAppStore } from '../store/useAppStore';
 
 Notifications.setNotificationHandler({
@@ -117,7 +118,7 @@ export function useRealtimeSocket() {
         setWsConnected(false);
         if (!closed) {
           const wait = retryRef.current;
-          retryRef.current = Math.min(30000, retryRef.current * 2);
+          retryRef.current = Math.min(5000, retryRef.current * 2);
           timer = setTimeout(connect, wait);
         }
       };
@@ -128,8 +129,20 @@ export function useRealtimeSocket() {
     };
 
     connect();
+
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && !closed) {
+        retryRef.current = 1000;
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          if (timer) clearTimeout(timer);
+          connect();
+        }
+      }
+    });
+
     return () => {
       closed = true;
+      sub.remove();
       if (timer) clearTimeout(timer);
       ws?.close();
       setWsConnected(false);

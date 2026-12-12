@@ -5,6 +5,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
+  AppState,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -143,7 +144,33 @@ export default function HomeScreen() {
   };
 
   useEffect(() => {
-    loadDevices();
+    let retries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const run = async () => {
+      await loadDevices();
+      if (!useAppStore.getState().wsConnected && retries < 5) {
+        retries++;
+        retryTimer = setTimeout(run, 3500);
+      }
+    };
+    run();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        retries = 0;
+        api.healthz().catch(() => {});
+        loadDevices();
+      }
+    });
+    const poll = setInterval(() => {
+      if (!useAppStore.getState().wsConnected && !useAppStore.getState().localMode) {
+        loadDevices();
+      }
+    }, 10000);
+    return () => {
+      sub.remove();
+      clearInterval(poll);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [token]);
 
   // Auto-detect ESP32 hotspot (192.168.4.1) when Cloud WS is offline, and auto-return to Cloud when internet is back
