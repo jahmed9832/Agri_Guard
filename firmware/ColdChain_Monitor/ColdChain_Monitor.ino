@@ -1358,14 +1358,6 @@ void drawPageDetail() {
 }
 
 void drawAlertIcon(int x, int y, bool inverted) {
-  if (currentAlert == ALERT_NONE) {
-    char dur[14];
-    fmtDuration(remainingH, dur, sizeof(dur));
-    strlcpy(msg, "ALL GOOD", n1);
-    if (!sessionCalibrated) strlcpy(msg2, "Hold BTN2: Calib", n2);
-    else snprintf(msg2, n2, "Max ~%s", dur);
-    return;
-  }
   uint16_t r = currentReasons;
   if (r & (R_TEMP_HI | R_TEMP_LO)) {
     u8g2.drawFrame(x + 4, y + 1, 5, 11);
